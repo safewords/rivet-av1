@@ -217,13 +217,22 @@ impl Decoder {
             return Err(e);
         }
         if let Some((seq, hdr)) = self.pending.take() {
-            self.frame = Some(super::build_frame(&self.refs, seq, hdr, &self.planes));
+            self.frame = Some(self.new_frame(seq, hdr));
         }
         let mut f = self.frame.take().expect("a frame in progress");
         self.seen_frame_header = false;
         self.discard = true;
         let inter = !f.hdr.frame_is_intra;
         let known = self.cur_damaged;
+        #[cfg(feature = "gpu")]
+        if self.gpu.is_some() {
+            self.conceal_on_device(f);
+            return if known || (self.conceal && inter) {
+                Ok(())
+            } else {
+                Err(e)
+            };
+        }
         let lr = conceal(&mut f, self.threads);
         self.cur_damaged = true;
         self.wrapup_with(f, lr);
@@ -231,6 +240,29 @@ impl Decoder {
             Ok(())
         } else {
             Err(e)
+        }
+    }
+
+    /// [`conceal`], the frame's reconstruction and filters on the device
+    /// and the filling in here.
+    #[cfg(feature = "gpu")]
+    fn conceal_on_device(&mut self, mut f: FrameCtx) {
+        let rects = reset_undecoded(&mut f);
+        let source = concealed_from(&f);
+        let g = self.gpu.as_mut().expect("asked by the caller");
+        let r = g.run_filled(&mut f, source.as_deref(), |f, lr| {
+            fill(f, lr, &rects, source.as_deref());
+        });
+        self.cur_damaged = true;
+        match r {
+            Ok((d, lr)) => self.wrapup(f, |data| {
+                let _ = data.device.set(d);
+                let _ = data.frame.set(lr);
+            }),
+            Err(e) => {
+                self.device_failure(e);
+                self.wrapup(f, |_| {});
+            }
         }
     }
 
@@ -288,6 +320,20 @@ impl Decoder {
 /// frame has none and is filled with grey (Annex C's neutral value,
 /// `1 << ( BitDepth - 1 )`). Returns `LrFrame`.
 pub(crate) fn conceal(f: &mut FrameCtx, threads: usize) -> FrameBuf {
+    let rects = reset_undecoded(f);
+    let mut lr = super::filter_frame(f, threads);
+    let source = concealed_from(f);
+    fill(f, &mut lr, &rects, source.as_deref());
+    lr
+}
+
+/// A rectangle of superblocks: rows `r0..r1`, columns `c0..c1` in 4x4
+/// units.
+type Rect = (usize, usize, usize, usize);
+
+/// Resets the superblocks that did not decode to blocks that predict
+/// nothing, and returns them.
+fn reset_undecoded(f: &mut FrameCtx) -> Vec<Rect> {
     let rects = undecoded(f);
     let ms = f.ms;
     for &(r0, r1, c0, c1) in &rects {
@@ -315,8 +361,12 @@ pub(crate) fn conceal(f: &mut FrameCtx, threads: usize) -> FrameBuf {
             }
         }
     }
-    let mut lr = super::filter_frame(f, threads);
-    let source = if f.hdr.frame_is_intra {
+    rects
+}
+
+/// The reference a frame that failed is filled in from, if it has any.
+fn concealed_from(f: &FrameCtx) -> Option<std::sync::Arc<super::state::RefData>> {
+    if f.hdr.frame_is_intra {
         None
     } else {
         let k = if f.hdr.primary_ref_frame == PRIMARY_REF_NONE {
@@ -325,14 +375,18 @@ pub(crate) fn conceal(f: &mut FrameCtx, threads: usize) -> FrameBuf {
             f.hdr.primary_ref_frame
         };
         f.refs[f.hdr.ref_frame_idx[k]].clone()
-    };
+    }
+}
+
+/// Fills the rectangles `rects` of `LrFrame` from `source`, or with grey.
+fn fill(f: &FrameCtx, lr: &mut FrameBuf, rects: &[Rect], source: Option<&super::state::RefData>) {
     let (fw, uw, fh) = (
         f.hdr.frame_width as usize,
         f.hdr.upscaled_width as usize,
         f.hdr.frame_height as usize,
     );
     let grey = 1u16 << (f.bit_depth - 1);
-    for &(r0, r1, c0, c1) in &rects {
+    for &(r0, r1, c0, c1) in rects {
         for p in 0..f.num_planes {
             let (sx, sy) = f.plane_ss(p);
             let (pw, ph) = ((uw + sx) >> sx, (fh + sy) >> sy);
@@ -343,7 +397,7 @@ pub(crate) fn conceal(f: &mut FrameCtx, threads: usize) -> FrameBuf {
             let y0 = ((r0 * MI_SIZE) >> sy).min(ph);
             let y1 = ((r1 * MI_SIZE) >> sy).min(ph);
             let dst = &mut lr.planes[p];
-            match &source {
+            match source {
                 Some(r) => {
                     let src = &r.frame().planes[p];
                     let (rw, rh) = ((r.upscaled_width + sx) >> sx, (r.frame_height + sy) >> sy);
@@ -365,13 +419,12 @@ pub(crate) fn conceal(f: &mut FrameCtx, threads: usize) -> FrameBuf {
             }
         }
     }
-    lr
 }
 
 /// The superblocks of `f` that did not decode, as rectangles of rows
 /// `r0..r1` and columns `c0..c1` in 4x4 units: in each tile, those from
 /// the one `sbs_done` counts to on.
-fn undecoded(f: &FrameCtx) -> Vec<(usize, usize, usize, usize)> {
+fn undecoded(f: &FrameCtx) -> Vec<Rect> {
     let ti = &f.hdr.tile_info;
     let sb4 = if f.seq.use_128x128_superblock { 32 } else { 16 };
     let mut out = Vec::new();

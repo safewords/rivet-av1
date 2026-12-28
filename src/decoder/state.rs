@@ -112,6 +112,20 @@ impl Pool {
         }
     }
 
+    /// A plane of `w` by `h` samples whose contents are not defined.
+    #[cfg(feature = "gpu")]
+    pub(crate) fn scratch(&self, w: usize, h: usize) -> PlaneBuf {
+        match self.take(w * h) {
+            Some(v) => PlaneBuf {
+                data: v.into(),
+                stride: w,
+                w,
+                h,
+            },
+            None => self.plane(w, h, 0),
+        }
+    }
+
     fn take(&self, len: usize) -> Option<Vec<u16>> {
         let mut planes = self.planes.lock().unwrap_or_else(|e| e.into_inner());
         // The most recently given back first: the likeliest to be in cache.
@@ -196,6 +210,10 @@ pub(crate) struct RefData {
     pub(crate) saved_order_hints: [u32; 8],
     pub(crate) syntax: OnceLock<RefSyntax>,
     pub(crate) frame: OnceLock<FrameBuf>,
+    /// The frame in a device's memory. With a device, `frame` is a copy
+    /// made for output, or by concealment.
+    #[cfg(feature = "gpu")]
+    pub(crate) device: OnceLock<crate::gpu::DeviceFrame>,
     /// Where the frame's planes go when no slot holds it any more.
     pub(crate) pool: Option<Arc<Pool>>,
 }

@@ -158,6 +158,8 @@ impl Anchors {
             saved_order_hints: slot.map_or([0; 8], |s| s.saved_order_hints),
             syntax: OnceLock::new(),
             frame: OnceLock::from(FrameBuf { planes }),
+            #[cfg(feature = "gpu")]
+            device: Default::default(),
             pool: None,
         });
         a.as_ref = Some(((w, h), r.clone()));

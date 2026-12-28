@@ -78,6 +78,10 @@ enum State {
     Flown { before: Box<Before>, flight: Flight },
     /// Decoded: its result.
     Done(Result<Vec<Frame>>),
+    /// Decoded, its samples in the device's memory (or on their way
+    /// there): its error, and what it shows.
+    #[cfg(feature = "gpu")]
+    OnDevice(Result<()>, Vec<Shown>),
 }
 
 /// A queued temporal unit.
@@ -218,7 +222,7 @@ impl Decoder {
             self.grounded -= 1;
             return false;
         }
-        self.frames_in_flight > 1 && self.threads > 1
+        self.frames_in_flight > 1 && self.threads > 1 && !self.has_device()
     }
 
     fn before(&self) -> Before {
@@ -337,6 +341,16 @@ impl Decoder {
             self.lose();
         }
         let data = std::mem::take(&mut self.units.queue[i].data);
+        #[cfg(feature = "gpu")]
+        if self.gpu.is_some() {
+            self.deferred = Some(Vec::new());
+            let result = self.decode_obus(&data);
+            let shown = self.deferred.take().unwrap_or_default();
+            self.units.queue[i].data = data;
+            self.units.queue[i].state = State::OnDevice(result, shown);
+            self.units.looked_at = i + 1;
+            return;
+        }
         let layout = self.anchors.layout.take();
         let result = self.decode_unit(&data);
         self.units.queue[i].layout = self.anchors.layout;
@@ -356,6 +370,29 @@ impl Decoder {
         }
         self.units.looked_at = v + 1;
         self.decode_in_place(v);
+    }
+
+    /// The frames a unit decoded on the device shows, downloaded.
+    #[cfg(feature = "gpu")]
+    fn take_shown(&mut self, shown: Vec<Shown>) -> Result<Vec<Frame>> {
+        let mut frames = Vec::with_capacity(shown.len());
+        for s in shown {
+            if let Shown::Frame {
+                seq,
+                data,
+                grain,
+                hdr,
+                concealed,
+            } = s
+            {
+                let g = self.gpu.as_mut().expect("the device it is on");
+                g.fetch(&data, &self.planes)?;
+                let mut f = self.output_with(&seq, &data, &grain, hdr);
+                f.concealed = concealed;
+                frames.push(f);
+            }
+        }
+        Ok(frames)
     }
 
     fn take_oldest(&mut self, wait: bool) -> Option<Result<Vec<Frame>>> {
@@ -411,6 +448,11 @@ impl Decoder {
                 }
                 Ok(frames)
             }
+            #[cfg(feature = "gpu")]
+            State::OnDevice(result, shown) => match result {
+                Err(e) if !self.conceal || shown.is_empty() || super::device_failed(&e) => Err(e),
+                _ => self.take_shown(shown),
+            },
             State::Queued => unreachable!("a unit that was looked at"),
         })
     }

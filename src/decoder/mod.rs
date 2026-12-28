@@ -96,6 +96,14 @@ pub(crate) struct FrameCtx {
     pub(crate) filtered: Option<FrameBuf>,
     /// Where the frame's sample planes come from, and go back to.
     pub(crate) pool: Arc<Pool>,
+    /// The frame is reconstructed by a device (`gpu`): it has no sample
+    /// buffers here, and what its tiles say to do is in `lowered`.
+    #[cfg(feature = "gpu")]
+    pub(crate) on_device: bool,
+    #[cfg(feature = "gpu")]
+    // Boxed, as a tile's decoder takes it and puts it back for every block.
+    #[allow(clippy::vec_box)]
+    pub(crate) lowered: Vec<Box<crate::gpu::lower::Lowered>>,
 }
 
 impl FrameCtx {
@@ -145,6 +153,10 @@ impl FrameCtx {
             sbs_done: Vec::new(),
             filtered: None,
             pool: self.pool.clone(),
+            #[cfg(feature = "gpu")]
+            on_device: self.on_device,
+            #[cfg(feature = "gpu")]
+            lowered: Vec::new(),
         }
     }
 
@@ -203,6 +215,10 @@ impl FrameCtx {
                 let a = row * ms + (c0 >> sx);
                 let b = row * ms + pc1;
                 self.lf_tx_sizes[p][a..b].copy_from_slice(&shard.lf_tx_sizes[p][a..b]);
+            }
+            if self.cur.planes.is_empty() {
+                // The samples are a device's.
+                continue;
             }
             let dst = &mut self.cur.planes[p];
             let src = &shard.cur.planes[p];
@@ -368,6 +384,13 @@ pub struct Decoder {
     header_bits: usize,
     /// The rate limits of the level (A.3), for a strict decoder.
     rates: conformance::Rates,
+    /// The device frames are reconstructed on, if one is set; and with
+    /// units queued, the frames the one being decoded shows, whose samples
+    /// are fetched when its result is taken (`flight.rs`).
+    #[cfg(feature = "gpu")]
+    pub(crate) gpu: Option<crate::gpu::Gpu>,
+    #[cfg(feature = "gpu")]
+    deferred: Option<Vec<flight::Shown>>,
 }
 
 impl Default for Decoder {
@@ -413,7 +436,59 @@ impl Decoder {
             header_bytes: Vec::new(),
             header_bits: 0,
             rates: Default::default(),
+            #[cfg(feature = "gpu")]
+            gpu: None,
+            #[cfg(feature = "gpu")]
+            deferred: None,
         }
+    }
+
+    /// Has `device` do the reconstruction, all of it: the syntax is decoded
+    /// here, and prediction, residuals and the in-loop filters run as
+    /// kernels on the device (see `docs/gpu.md`). The frames are the same,
+    /// sample for sample. Film grain is still synthesised here, on the
+    /// frames shown.
+    ///
+    /// To be called before the first unit: the decoder forgets the stream
+    /// it was in, as [`Decoder::reset`] does.
+    ///
+    /// With a device, [`Decoder::set_threads`] is the threads that parse
+    /// the tiles of a frame, and units given to [`Decoder::queue`] are
+    /// parsed and launched before it returns, and downloaded when their
+    /// result is taken: queue a few to have the CPU parse while the device
+    /// works. Large scale tile decoding (a tile list) is refused with
+    /// `Error::Unsupported`. A device that fails gives `Error::Device`,
+    /// then and for everything after, until another is set.
+    #[cfg(feature = "gpu")]
+    pub fn set_device(&mut self, device: Box<dyn crate::gpu::device::Device>) {
+        self.reset();
+        self.gpu = Some(crate::gpu::Gpu::new(device));
+    }
+
+    /// What the device has been made to do since it was set.
+    #[cfg(feature = "gpu")]
+    pub fn device_stats(&self) -> Option<crate::gpu::Stats> {
+        self.gpu.as_ref().map(|g| g.stats)
+    }
+
+    /// Whether frames are reconstructed on a device.
+    fn has_device(&self) -> bool {
+        #[cfg(feature = "gpu")]
+        return self.gpu.is_some();
+        #[cfg(not(feature = "gpu"))]
+        false
+    }
+
+    /// [`build_frame`], for the device if there is one.
+    fn new_frame(&self, seq: Arc<SequenceHeader>, hdr: FrameHeader) -> FrameCtx {
+        #[allow(unused_mut)]
+        let mut f = build_frame(&self.refs, seq, hdr, &self.planes);
+        #[cfg(feature = "gpu")]
+        if self.gpu.is_some() {
+            f.on_device = true;
+            f.cur.planes.clear();
+        }
+        f
     }
 
     /// Chooses the coefficient reader; for tests.
@@ -621,7 +696,7 @@ impl Decoder {
         let r = self.decode_obus(data);
         let shown = std::mem::take(&mut self.shown);
         match r {
-            Err(_) if self.conceal && !shown.is_empty() => Ok(shown),
+            Err(e) if self.conceal && !shown.is_empty() && !device_failed(&e) => Ok(shown),
             r => r.map(|()| shown),
         }
     }
@@ -631,6 +706,10 @@ impl Decoder {
     /// first error, if any.
     fn decode_obus(&mut self, data: &[u8]) -> Result<()> {
         self.unit_error = None;
+        #[cfg(feature = "gpu")]
+        if let Some(g) = &self.gpu {
+            g.check()?;
+        }
         let mut first = None;
         let mut rest = data;
         let mut whole_unit = false;
@@ -878,7 +957,9 @@ impl Decoder {
                     return if damaged { Ok(()) } else { Err(e) };
                 }
                 self.cur_damaged = damaged;
-                if (self.threads > 1 && pipeline::applies(&hdr)) || self.flying.is_some() {
+                if (self.threads > 1 && pipeline::applies(&hdr) && !self.has_device())
+                    || self.flying.is_some()
+                {
                     // A frame of one tile on several threads (or any frame
                     // in flight): its state is set up by the task that
                     // parses it (or once its tile group says how it is
@@ -886,7 +967,7 @@ impl Decoder {
                     self.pending = Some((seq, hdr));
                 } else {
                     // (Checked above.)
-                    self.frame = Some(build_frame(&self.refs, seq, hdr, &self.planes));
+                    self.frame = Some(self.new_frame(seq, hdr));
                 }
                 if obu_type == OBU_FRAME {
                     r.byte_align()?;
@@ -909,6 +990,11 @@ impl Decoder {
                 Some(Metadata::MasteringDisplay(m)) => self.hdr.mastering_display = Some(m),
                 None => {}
             },
+            OBU_TILE_LIST if self.has_device() => {
+                return Err(Error::unsupported(
+                    "large scale tile decoding (a tile list) on a device",
+                ));
+            }
             OBU_TILE_LIST => self.tile_list(payload)?,
             _ => {}
         }
@@ -1024,7 +1110,7 @@ impl Decoder {
             // decoded again as one thread decodes it, for the same error,
             // the same concealment and the same state after it.
             _ => {
-                self.frame = Some(build_frame(&self.refs, seq, hdr, &self.planes));
+                self.frame = Some(self.new_frame(seq, hdr));
                 self.tile_group(data)
             }
         }
@@ -1042,12 +1128,12 @@ impl Decoder {
                 self.ground_for = flight::AFTER_A_FRAME_THAT_IS_NOT_A_JOB;
                 return Err(Error::unsupported("a frame that is decoded in place"));
             }
-            self.frame = Some(build_frame(&self.refs, seq, hdr, &self.planes));
+            self.frame = Some(self.new_frame(seq, hdr));
         }
         match self.tile_group_in_place(data) {
             Ok(true) => {
                 let f = self.frame.take().expect("frame in progress");
-                self.finish_frame(f);
+                self.finish(f);
                 self.seen_frame_header = false;
                 Ok(())
             }
@@ -1113,11 +1199,35 @@ impl Decoder {
         // Each tile: whether its padding checked out, and its CDFs when it is
         // the one whose CDFs the frame keeps; and the superblocks it decoded.
         type TileResult = (Result<(bool, Option<Box<CdfContext>>)>, usize);
+        // Memory for the tiles' commands, that of the frames before.
+        #[cfg(feature = "gpu")]
+        let spare = std::sync::Mutex::new(
+            self.gpu
+                .as_mut()
+                .map_or_else(Vec::new, |g| std::mem::take(&mut g.lowered)),
+        );
+        #[cfg(feature = "gpu")]
+        let lowered = std::sync::Mutex::new(Vec::new());
         let coeff_reader = self.coeff_reader;
         let decode_one = |f: &mut FrameCtx, tile_num: usize, d: &[u8]| -> TileResult {
             let mut td = TileDecoder::new(f, d, tile_num / ti.cols, tile_num % ti.cols);
             td.coeff_reader = coeff_reader;
-            if let Err(e) = td.decode_tile() {
+            #[cfg(feature = "gpu")]
+            if td.f.on_device {
+                let l = spare.lock().unwrap_or_else(|e| e.into_inner()).pop();
+                let mut l = l.unwrap_or_default();
+                l.begin(td.f);
+                td.lowered = Some(l);
+            }
+            let r = td.decode_tile();
+            #[cfg(feature = "gpu")]
+            if let Some(l) = td.lowered.take() {
+                // (With what a tile that failed got to: as much as is
+                // reconstructed without a device.)
+                let mut done = lowered.lock().unwrap_or_else(|e| e.into_inner());
+                done.push((tile_num, l));
+            }
+            if let Err(e) = r {
                 return (Err(e), td.sbs_done);
             }
             let ok = td.sd.trailing_ok();
@@ -1142,6 +1252,12 @@ impl Decoder {
                 .map(|&(tile_num, d)| (tile_num, decode_one(f, tile_num, d)))
                 .collect()
         };
+        #[cfg(feature = "gpu")]
+        {
+            let mut l = lowered.into_inner().unwrap_or_else(|e| e.into_inner());
+            l.sort_by_key(|&(tile_num, _)| tile_num);
+            f.lowered.extend(l.into_iter().map(|(_, l)| l));
+        }
         let mut failed = None;
         for (tile_num, (r, done)) in results {
             f.sbs_done[tile_num] = done;
@@ -1179,12 +1295,49 @@ impl Decoder {
         self.wrapup_with(f, lr);
     }
 
+    /// [`Self::finish_frame`], on the device if there is one.
+    fn finish(&mut self, f: FrameCtx) {
+        #[cfg(feature = "gpu")]
+        let f = {
+            let mut f = f;
+            if let Some(g) = &mut self.gpu {
+                match g.run(&mut f, false) {
+                    Ok(d) => self.wrapup(f, |data| {
+                        let _ = data.device.set(d);
+                    }),
+                    Err(e) => {
+                        self.device_failure(e);
+                        self.wrapup(f, |_| {});
+                    }
+                }
+                return;
+            }
+            f
+        };
+        self.finish_frame(f);
+    }
+
+    /// The device failed: the unit's error. (What it leaves in the slots is
+    /// never looked at: every unit after it fails too.)
+    #[cfg(feature = "gpu")]
+    pub(crate) fn device_failure(&mut self, e: crate::gpu::device::DeviceError) {
+        // It is no use reporting what the stream had wrong before.
+        self.unit_error = Some(Error::Device(e));
+    }
+
     /// The decode frame wrapup process (7.4) for a decoded frame whose
     /// post-filters have made `LrFrame` `lr`: the reference update, and
     /// the output if it is shown. A frame that failed comes here
     /// concealed (`recovery.rs`), its CDFs those it was set up with
     /// unless the tile it keeps them from decoded.
-    pub(crate) fn wrapup_with(&mut self, mut f: FrameCtx, lr: FrameBuf) {
+    pub(crate) fn wrapup_with(&mut self, f: FrameCtx, lr: FrameBuf) {
+        self.wrapup(f, |data| {
+            let _ = data.frame.set(lr);
+        });
+    }
+
+    /// [`Self::wrapup_with`] the samples `keep` puts in the slot.
+    pub(crate) fn wrapup(&mut self, mut f: FrameCtx, keep: impl FnOnce(&RefData)) {
         if !f.hdr.disable_frame_end_update_cdf
             && let Some(s) = f.saved_cdfs.take()
         {
@@ -1200,7 +1353,7 @@ impl Decoder {
         let _ = data
             .syntax
             .set(frame_syntax(&mut f, &self.ref_state.order_hint));
-        let _ = data.frame.set(lr);
+        keep(&data);
         let damaged = self.cur_damaged;
         self.reference_update(&f.seq, &f.hdr, Arc::new(data), damaged);
     }
@@ -1268,6 +1421,24 @@ impl Decoder {
                 concealed: damaged,
             }),
             None => {
+                #[cfg(feature = "gpu")]
+                if let Some(shown) = &mut self.deferred {
+                    shown.push(flight::Shown::Frame {
+                        seq: seq.clone(),
+                        data: data.clone(),
+                        grain: Box::new(grain.clone()),
+                        hdr: self.hdr,
+                        concealed: damaged,
+                    });
+                    return;
+                }
+                #[cfg(feature = "gpu")]
+                if let Some(g) = &mut self.gpu
+                    && let Err(e) = g.fetch(data, &self.planes)
+                {
+                    self.device_failure(e);
+                    return;
+                }
                 let mut out = self.output(seq, data, grain);
                 out.concealed = damaged;
                 self.shown.push(out);
@@ -1399,6 +1570,17 @@ impl Decoder {
             }
         }
         frame
+    }
+}
+
+/// Whether an error is the device's, which no concealment makes good.
+fn device_failed(e: &Error) -> bool {
+    #[cfg(feature = "gpu")]
+    return matches!(e, Error::Device(_));
+    #[cfg(not(feature = "gpu"))]
+    {
+        let _ = e;
+        false
     }
 }
 
@@ -1567,6 +1749,8 @@ pub(crate) fn ref_data(seq: &SequenceHeader, h: &FrameHeader, pool: Option<&Arc<
         saved_order_hints: h.order_hints,
         syntax: Default::default(),
         frame: Default::default(),
+        #[cfg(feature = "gpu")]
+        device: Default::default(),
         pool: pool.cloned(),
     }
 }
@@ -1692,6 +1876,10 @@ pub(crate) fn build_frame(
         sbs_done: vec![0; hdr_tiles],
         filtered: None,
         pool: pool.clone(),
+        #[cfg(feature = "gpu")]
+        on_device: false,
+        #[cfg(feature = "gpu")]
+        lowered: Vec::new(),
     };
     if f.hdr.use_ref_frame_mvs {
         motion_field_estimation(&mut f);

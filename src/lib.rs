@@ -101,7 +101,8 @@ pub enum Error {
     #[error("unsupported: {0}")]
     Unsupported(String),
     /// The GPU the reconstruction runs on failed (`gpu` feature): not the
-    /// stream's fault. The decoder is unusable afterwards.
+    /// stream's fault. The decoder is unusable afterwards
+    /// ([`Decoder::set_device`]).
     #[cfg(feature = "gpu")]
     #[error("device error: {0}")]
     Device(#[from] gpu::device::DeviceError),

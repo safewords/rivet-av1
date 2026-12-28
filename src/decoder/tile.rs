@@ -237,6 +237,10 @@ pub(crate) struct TileDecoder<'a, 'b> {
     /// The superblocks of the tile decoded so far, in raster order: where
     /// concealment takes over when the tile fails (`recovery.rs`).
     pub(crate) sbs_done: usize,
+    /// Where the tile's reconstruction is written down, when a device is to
+    /// carry it out (`gpu/lower.rs`).
+    #[cfg(feature = "gpu")]
+    pub(crate) lowered: Option<Box<crate::gpu::lower::Lowered>>,
 }
 
 impl<'a, 'b> TileDecoder<'a, 'b> {
@@ -315,6 +319,8 @@ impl<'a, 'b> TileDecoder<'a, 'b> {
             band_top: [0; 3],
             above_line: Default::default(),
             sbs_done: 0,
+            #[cfg(feature = "gpu")]
+            lowered: None,
         }
     }
 
