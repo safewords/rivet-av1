@@ -71,6 +71,8 @@ pub(crate) mod dsp;
 #[cfg(feature = "encoder")]
 pub mod encoder;
 pub mod frame;
+#[cfg(feature = "gpu")]
+pub mod gpu;
 pub(crate) mod header;
 pub mod ivf;
 pub(crate) mod obu;
@@ -98,6 +100,11 @@ pub enum Error {
     /// implement (yet). The message names it.
     #[error("unsupported: {0}")]
     Unsupported(String),
+    /// The GPU the reconstruction runs on failed (`gpu` feature): not the
+    /// stream's fault. The decoder is unusable afterwards.
+    #[cfg(feature = "gpu")]
+    #[error("device error: {0}")]
+    Device(#[from] gpu::device::DeviceError),
     /// The caller's input is unusable: a frame of the wrong size or format,
     /// an invalid configuration, a file that is not IVF.
     #[error("invalid input: {0}")]
