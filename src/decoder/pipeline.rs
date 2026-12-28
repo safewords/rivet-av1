@@ -1648,6 +1648,7 @@ impl FrameCtx {
             mi_cols: self.mi_cols,
             ms: self.ms,
             mi: Shared::default(),
+            mi_kept: usize::MAX,
             tx_types: Vec::new(),
             lf_tx_sizes: Default::default(),
             palette_colors: Default::default(),

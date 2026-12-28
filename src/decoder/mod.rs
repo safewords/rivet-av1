@@ -66,6 +66,10 @@ pub(crate) struct FrameCtx {
     /// unbounded arrays allow (and later reads may see).
     pub(crate) ms: usize,
     pub(crate) mi: Shared<Mi>,
+    /// Of `mi`, whose row `r` is `r & mi_kept`: every row's place, but for
+    /// the superblock rows an encoder that only writes needs
+    /// ([`Decoder::syntax_only`]).
+    pub(crate) mi_kept: usize,
     pub(crate) tx_types: Vec<u8>,
     pub(crate) lf_tx_sizes: [Shared<u8>; 3],
     pub(crate) palette_colors: [Vec<[u16; 8]>; 2],
@@ -124,6 +128,7 @@ impl FrameCtx {
             mi_cols: self.mi_cols,
             ms: self.ms,
             mi: vec![Mi::default(); n].into(),
+            mi_kept: self.mi_kept,
             tx_types: vec![0; n],
             lf_tx_sizes: std::array::from_fn(|_| vec![0; n].into()),
             palette_colors: [
@@ -387,10 +392,17 @@ pub struct Decoder {
     /// The device frames are reconstructed on, if one is set; and with
     /// units queued, the frames the one being decoded shows, whose samples
     /// are fetched when its result is taken (`flight.rs`).
+    /// Frames are written and never reconstructed ([`Self::new_syntax`]).
+    #[cfg(feature = "gpu")]
+    pub(crate) syntax_only: bool,
     #[cfg(feature = "gpu")]
     pub(crate) gpu: Option<crate::gpu::Gpu>,
     #[cfg(feature = "gpu")]
     deferred: Option<Vec<flight::Shown>>,
+    /// Nothing is output: the encoder's, when the reconstruction is not
+    /// wanted.
+    #[cfg(all(feature = "encoder", feature = "gpu"))]
+    pub(crate) unseen: bool,
 }
 
 impl Default for Decoder {
@@ -439,7 +451,11 @@ impl Decoder {
             #[cfg(feature = "gpu")]
             gpu: None,
             #[cfg(feature = "gpu")]
+            syntax_only: false,
+            #[cfg(feature = "gpu")]
             deferred: None,
+            #[cfg(all(feature = "encoder", feature = "gpu"))]
+            unseen: false,
         }
     }
 
@@ -481,13 +497,30 @@ impl Decoder {
 
     /// [`build_frame`], for the device if there is one.
     fn new_frame(&self, seq: Arc<SequenceHeader>, hdr: FrameHeader) -> FrameCtx {
-        #[allow(unused_mut)]
+        #[cfg(feature = "gpu")]
+        if self.syntax_only {
+            return self.new_syntax(seq, hdr);
+        }
+        #[cfg_attr(not(feature = "gpu"), allow(unused_mut))]
         let mut f = build_frame(&self.refs, seq, hdr, &self.planes);
         #[cfg(feature = "gpu")]
         if self.gpu.is_some() {
             f.on_device = true;
             f.cur.planes.clear();
         }
+        f
+    }
+
+    /// The state of a frame whose syntax alone is written, its samples and
+    /// filters a device's: with no planes, and the mode info of the
+    /// superblock row being written and the one above it, which is what
+    /// its syntax is told by. (A whole frame's is megabytes to fill and to
+    /// write, and on a busy server most of the time a frame took.)
+    #[cfg(feature = "gpu")]
+    fn new_syntax(&self, seq: Arc<SequenceHeader>, hdr: FrameHeader) -> FrameCtx {
+        let rows = if seq.use_128x128_superblock { 64 } else { 32 };
+        let mut f = build_frame_of(&self.refs, seq, hdr, &self.planes, Some(rows));
+        f.on_device = true;
         f
     }
 
@@ -1009,7 +1042,7 @@ impl Decoder {
         hdr: FrameHeader,
     ) -> Result<FrameCtx> {
         self.check_frame(&seq, &hdr)?;
-        Ok(build_frame(&self.refs, seq, hdr, &self.planes))
+        Ok(self.new_frame(seq, hdr))
     }
 
     /// What can be wrong with a frame once its header is parsed: its size,
@@ -1303,7 +1336,7 @@ impl Decoder {
             if let Some(g) = &mut self.gpu {
                 match g.run(&mut f, false) {
                     Ok(d) => self.wrapup(f, |data| {
-                        let _ = data.device.set(d);
+                        let _ = data.device.set(Arc::new(d));
                     }),
                     Err(e) => {
                         self.device_failure(e);
@@ -1358,6 +1391,19 @@ impl Decoder {
         self.reference_update(&f.seq, &f.hdr, Arc::new(data), damaged);
     }
 
+    /// Puts a frame that is about to be coded in the slots it is to be in,
+    /// with what `keep` puts there, and shows it if it is shown. What its
+    /// coding leaves follows ([`coded`]), before a frame that starts from
+    /// its CDFs.
+    #[cfg(all(feature = "encoder", feature = "gpu"))]
+    pub(crate) fn refer(&mut self, f: &FrameCtx, keep: impl FnOnce(&RefData)) -> Arc<RefData> {
+        let data = Arc::new(ref_data(&f.seq, &f.hdr, Some(&f.pool)));
+        keep(&data);
+        let damaged = self.cur_damaged;
+        self.reference_update(&f.seq, &f.hdr, data.clone(), damaged);
+        data
+    }
+
     /// The reference frame update process (7.20) for a frame whose slot
     /// contents are `data`, and the output process if it is shown (a
     /// `damaged` frame only when concealing, flagged).
@@ -1410,6 +1456,10 @@ impl Decoder {
         damaged: bool,
     ) {
         if damaged && !self.conceal {
+            return;
+        }
+        #[cfg(all(feature = "encoder", feature = "gpu"))]
+        if self.unseen {
             return;
         }
         match &mut self.flying {
@@ -1755,12 +1805,27 @@ pub(crate) fn ref_data(seq: &SequenceHeader, h: &FrameHeader, pool: Option<&Arc<
     }
 }
 
+/// After [`Decoder::refer`]: what a frame coded, or given up, leaves.
+#[cfg(all(feature = "encoder", feature = "gpu"))]
+pub(crate) fn coded(mut f: FrameCtx, data: &RefData) {
+    if let Some(s) = f.saved_cdfs.take() {
+        f.cdfs = s;
+    }
+    let _ = data.syntax.set(frame_syntax(&mut f, &[0; 8]));
+}
+
 /// What a frame's parsing leaves for the frames that refer to it (7.19,
 /// 7.20), once its tiles are parsed and `frame_end_update_cdf()` is done:
 /// the saved motion vectors, segment map and CDFs. Takes the frame's
 /// segment map and CDFs.
 pub(crate) fn frame_syntax(f: &mut FrameCtx, ref_order_hints: &[u32; 8]) -> state::RefSyntax {
-    let (saved_ref_frames, saved_mvs) = motion_vector_storage(f, ref_order_hints);
+    let (saved_ref_frames, saved_mvs) = if f.mi_kept == usize::MAX {
+        motion_vector_storage(f, ref_order_hints)
+    } else {
+        // (An encoder's, whose sequence does without them.)
+        debug_assert!(!f.seq.enable_ref_frame_mvs);
+        Default::default()
+    };
     if f.hdr.segmentation_enabled && !f.hdr.segmentation_update_map {
         let prev = f.prev_segment_ids.clone();
         f.segment_ids.copy_from_slice(&prev);
@@ -1784,6 +1849,18 @@ pub(crate) fn build_frame(
     seq: Arc<SequenceHeader>,
     hdr: FrameHeader,
     pool: &Arc<Pool>,
+) -> FrameCtx {
+    build_frame_of(refs, seq, hdr, pool, None)
+}
+
+/// [`build_frame`]; or with `kept`, a power of two, the mode info of so many
+/// rows, and no planes.
+fn build_frame_of(
+    refs: &[Option<Arc<RefData>>; 8],
+    seq: Arc<SequenceHeader>,
+    hdr: FrameHeader,
+    pool: &Arc<Pool>,
+    kept: Option<usize>,
 ) -> FrameCtx {
     let c = &seq.color;
     let mi_rows = hdr.mi_rows;
@@ -1815,9 +1892,12 @@ pub(crate) fn build_frame(
     let num_planes = c.num_planes;
     let aw = (mi_cols * MI_SIZE + 127) & !127;
     let ah = (mi_rows * MI_SIZE + 127) & !127;
-    let mut planes = vec![pool.plane(aw + 32, ah + 32, 0)];
-    for _ in 1..num_planes {
-        planes.push(pool.plane((aw >> ssx) + 32, (ah >> ssy) + 32, 0));
+    let mut planes = Vec::new();
+    if kept.is_none() {
+        planes.push(pool.plane(aw + 32, ah + 32, 0));
+        for _ in 1..num_planes {
+            planes.push(pool.plane((aw >> ssx) + 32, (ah >> ssy) + 32, 0));
+        }
     }
     let cdef_stride = (mi_cols >> 4) + 2;
     let screen_content = hdr.allow_screen_content_tools;
@@ -1851,7 +1931,8 @@ pub(crate) fn build_frame(
         mi_rows,
         mi_cols,
         ms,
-        mi: vec![Mi::default(); n].into(),
+        mi: vec![Mi::default(); kept.map_or(n, |rows| rows * ms)].into(),
+        mi_kept: kept.map_or(usize::MAX, |rows| rows - 1),
         tx_types: vec![0; n],
         lf_tx_sizes: std::array::from_fn(|_| vec![0; n].into()),
         // Palettes need screen content tools.

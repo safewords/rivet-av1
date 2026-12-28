@@ -60,6 +60,10 @@ impl TileDecoder<'_, '_> {
             .is_some_and(|e| e.rdo.tx_coded.take().is_some())
     }
 
+    #[cfg(not(feature = "gpu"))]
+    #[inline(always)]
+    pub(crate) fn enc_choose_mv_mode(&mut self, _is_compound: bool) {}
+
     /// Counts a transform block with coefficients, for the encoder's search.
     #[inline]
     pub(crate) fn count_nonzero(&mut self) {
@@ -140,6 +144,10 @@ impl TileDecoder<'_, '_> {
     }
 
     pub(crate) fn enc_decide_block(&mut self) -> crate::Result<bool> {
+        unreachable!()
+    }
+
+    pub(crate) fn enc_choose_mv_mode(&mut self, _is_compound: bool) {
         unreachable!()
     }
 

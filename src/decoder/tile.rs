@@ -326,7 +326,7 @@ impl<'a, 'b> TileDecoder<'a, 'b> {
 
     #[inline]
     pub(crate) fn mi(&self, r: usize, c: usize) -> &Mi {
-        &self.f.mi[r * self.f.ms + c]
+        &self.f.mi[(r & self.f.mi_kept) * self.f.ms + c]
     }
 
     /// `is_inside( r, c )`.
@@ -353,6 +353,11 @@ impl<'a, 'b> TileDecoder<'a, 'b> {
         let mut r = self.mi_row_start;
         while r < self.mi_row_end {
             self.begin_sb_row();
+            if self.f.mi_kept != usize::MAX {
+                // (Nothing of the row is written yet.)
+                let from = (r & self.f.mi_kept) * self.f.ms;
+                self.f.mi[from..from + sb4 * self.f.ms].fill(Mi::default());
+            }
             let mut c = self.mi_col_start;
             while c < self.mi_col_end {
                 self.decode_sb(r, c)?;
@@ -815,7 +820,7 @@ impl<'a, 'b> TileDecoder<'a, 'b> {
                 }
                 let b = &self.b;
                 let idx = (r + y) * cols + c + x;
-                let m = &mut self.f.mi[idx];
+                let m = &mut self.f.mi[((r + y) & self.f.mi_kept) * cols + c + x];
                 m.is_inter = b.is_inter;
                 m.skip_mode = b.skip_mode;
                 m.skip = b.skip;
@@ -922,7 +927,7 @@ impl<'a, 'b> TileDecoder<'a, 'b> {
                     break;
                 }
                 let b = &self.b;
-                let m = &mut self.f.mi[(r + y) * cols + c + x];
+                let m = &mut self.f.mi[((r + y) & self.f.mi_kept) * cols + c + x];
                 m.y_mode = b.y_mode as u8;
                 if b.ref_frame[0] == INTRA_FRAME && b.has_chroma {
                     m.uv_mode = b.uv_mode as u8;
@@ -942,11 +947,11 @@ impl<'a, 'b> TileDecoder<'a, 'b> {
                 }
             }
         }
-        if self.pass == Pass::Parse {
+        match self.pass {
             // The prediction is the reconstructing walk's.
-            self.record_block();
-        } else {
-            self.compute_prediction();
+            Pass::Parse => self.record_block(),
+            Pass::Write => {}
+            _ => self.compute_prediction(),
         }
         Ok(false)
     }
@@ -1698,7 +1703,8 @@ impl<'a, 'b> TileDecoder<'a, 'b> {
             let cols = self.f.ms;
             for row in mi_row..mi_row + bh4 {
                 for col in mi_col..mi_col + bw4 {
-                    self.f.mi[row * cols + col].inter_tx_size = self.b.tx_size as u8;
+                    let at = (row & self.f.mi_kept) * cols + col;
+                    self.f.mi[at].inter_tx_size = self.b.tx_size as u8;
                 }
             }
         }
@@ -1737,7 +1743,8 @@ impl<'a, 'b> TileDecoder<'a, 'b> {
             for i in 0..h4 {
                 for j in 0..w4 {
                     if row + i < self.f.mi_rows + 32 && col + j < cols {
-                        self.f.mi[(row + i) * cols + col + j].inter_tx_size = tx_sz as u8;
+                        let at = ((row + i) & self.f.mi_kept) * cols + col + j;
+                        self.f.mi[at].inter_tx_size = tx_sz as u8;
                     }
                 }
             }
@@ -1994,6 +2001,9 @@ impl<'a, 'b> TileDecoder<'a, 'b> {
         self.read_ref_frames();
         let is_compound = self.b.ref_frame[1] > INTRA_FRAME;
         self.find_mv_stack(is_compound);
+        if self.sd.encoding() {
+            self.enc_choose_mv_mode(is_compound);
+        }
         if self.b.skip_mode {
             self.b.y_mode = NEAREST_NEARESTMV;
         } else if self.seg_feature_active(SEG_LVL_SKIP) || self.seg_feature_active(SEG_LVL_GLOBALMV)
@@ -2766,7 +2776,7 @@ pub(crate) fn is_directional_mode(mode: usize) -> bool {
     (V_PRED..=D67_PRED).contains(&mode)
 }
 
-fn has_nearmv(y: usize) -> bool {
+pub(crate) fn has_nearmv(y: usize) -> bool {
     y == NEARMV || y == NEAR_NEARMV || y == NEAR_NEWMV || y == NEW_NEARMV
 }
 

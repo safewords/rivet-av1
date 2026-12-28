@@ -20,8 +20,11 @@
 //! ```text
 //! cargo run --release --example av1_ratetest -- [--speed 6] [--rates 300,1000] \
 //!     [--frames 300] [--fps 30] [--key 240] [--files] [--segment 4] \
-//!     [--only name] [--jobs n] clip1.y4m clip2.y4m ...
+//!     [--only name] [--jobs n] [--device] clip1.y4m clip2.y4m ...
 //! ```
+//!
+//! `--device` (with the feature `gpu`) runs the kernels of
+//! `Encoder::with_device` on the CPU.
 
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -95,9 +98,22 @@ struct Job {
 /// before them the first group's temporal units.
 const GROUP: usize = 16;
 
+/// The encoder: with `--device` the one whose work on samples runs on a
+/// device, here the host's.
+fn encoder(cfg: Config, device: bool) -> Encoder {
+    #[cfg(feature = "gpu")]
+    if device {
+        let device = Box::new(av1::gpu::device::HostDevice::new(1));
+        return Encoder::with_device(cfg, device).unwrap();
+    }
+    assert!(!device, "--device needs the feature gpu");
+    Encoder::new(cfg)
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut speed = 6u32;
+    let mut device = false;
     let mut rates = vec![300u64, 1000];
     let mut lengths = vec![300usize];
     let mut fps = 30u64;
@@ -112,6 +128,7 @@ fn main() {
         let mut next = || it.next().expect("a value");
         let list = |v: String| -> Vec<u64> { v.split(',').map(|v| v.parse().unwrap()).collect() };
         match a.as_str() {
+            "--device" => device = true,
             "--speed" => speed = next().parse().unwrap(),
             "--rates" => rates = list(next()),
             "--frames" => lengths = list(next()).into_iter().map(|v| v as usize).collect(),
@@ -197,7 +214,7 @@ fn main() {
                     cfg.tools = av1::Tools::for_speed(speed);
                     cfg.keyframe_interval = key;
                     cfg.target_bits_per_frame = Some(job.rate * 1000 / fps);
-                    let mut enc = Encoder::new(cfg);
+                    let mut enc = encoder(cfg, device);
                     let mut dec = Decoder::new();
                     let mut sizes = Vec::new();
                     let mut qs = Vec::new();

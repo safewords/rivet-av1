@@ -20,6 +20,8 @@
 //! contending for the memory and the caches. The time of a point is its
 //! encoder's alone: the calls of `encode` and `flush`, not the decoding
 //! and the measuring that check them.
+//! With the feature `gpu`, `--set device=1` encodes with the kernels of
+//! `Encoder::with_device`, on the CPU.
 //! `examples/av1toy4m.rs` makes Y4M clips from AV1 streams.
 
 use std::io::Write;
@@ -68,6 +70,8 @@ fn apply(cfg: &mut Config, name: &str, value: &str) {
         "tiles" => cfg.tile_cols_log2 = n() as u32,
         "threads" => cfg.threads = n() as usize,
         "altref" => cfg.altref = n() as u32,
+        #[cfg(feature = "gpu")]
+        "device" => _ = DEVICE.set(n() as usize),
         "film_grain" => cfg.film_grain = n() != 0,
         _ => {
             if !cfg.tools.set(name, n() as u32) {
@@ -76,6 +80,20 @@ fn apply(cfg: &mut Config, name: &str, value: &str) {
         }
     }
 }
+
+/// The encoder: with `--set device=n` the one that runs on a device, the
+/// host's here, of `n` threads.
+fn encoder(cfg: Config) -> Encoder {
+    #[cfg(feature = "gpu")]
+    if let Some(&n) = DEVICE.get() {
+        let device = Box::new(av1::gpu::device::HostDevice::new(n));
+        return Encoder::with_device(cfg, device).unwrap();
+    }
+    Encoder::new(cfg)
+}
+
+#[cfg(feature = "gpu")]
+static DEVICE: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
 
 struct Point {
     clip: String,
@@ -94,7 +112,7 @@ fn run(path: &str, frames: &[Frame], q: u32, sets: &[(String, String)]) -> Point
         apply(&mut cfg, k, v);
     }
     let bd = cfg.bit_depth;
-    let mut enc = Encoder::new(cfg);
+    let mut enc = encoder(cfg);
     let mut dec = Decoder::new();
     dec.set_strict(true);
     let mut bytes = 0u64;

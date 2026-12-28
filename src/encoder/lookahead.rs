@@ -36,7 +36,12 @@ impl Plane {
     /// The half-size luma of `frame`.
     pub(crate) fn new(frame: &Frame) -> Plane {
         let (w, h) = (frame.width as usize, frame.height as usize);
-        let shift = 2 + frame.bit_depth - 8;
+        Plane::of(frame.plane(0), w, h, frame.bit_depth)
+    }
+
+    /// The half-size luma of `w` by `h` samples, packed.
+    pub(crate) fn of(luma: &[u8], w: usize, h: usize, bit_depth: u32) -> Plane {
+        let shift = 2 + bit_depth - 8;
         let (hw, hh) = (w.div_ceil(2), h.div_ceil(2));
         let (cols, rows) = (hw.div_ceil(B), hh.div_ceil(B));
         let (stride, height) = (cols * B + 2 * MARGIN, rows * B + 2 * MARGIN);
@@ -45,16 +50,13 @@ impl Plane {
         // summed, then each pair of columns, into the rows of the blocks.
         let mut sum = vec![0u32; 2 * hw];
         let row = |y: usize, out: &mut [u32]| {
-            let pl = frame.planes[0];
-            if frame.bit_depth > 8 {
-                let at = pl.offset + 2 * y * pl.width as usize;
-                let samples = frame.data[at..][..2 * w].as_chunks::<2>().0;
+            if bit_depth > 8 {
+                let samples = luma[2 * y * w..][..2 * w].as_chunks::<2>().0;
                 for (o, b) in out.iter_mut().zip(samples) {
                     *o += u16::from_le_bytes(*b) as u32;
                 }
             } else {
-                let at = pl.offset + y * pl.width as usize;
-                for (o, &b) in out.iter_mut().zip(&frame.data[at..][..w]) {
+                for (o, &b) in out.iter_mut().zip(&luma[y * w..][..w]) {
                     *o += b as u32;
                 }
             }
@@ -103,12 +105,17 @@ impl Plane {
 /// cheapest of that and the predictions from `refs` (none, one or two
 /// frames, of the same size).
 pub(crate) fn costs(cur: &Plane, refs: &[&Plane]) -> (f64, f64) {
+    costs_by(cur, refs, 1)
+}
+
+/// [`costs`] of every `step`th row of blocks alone.
+pub(crate) fn costs_by(cur: &Plane, refs: &[&Plane], step: usize) -> (f64, f64) {
     let n = cur.cols * cur.rows;
     // Each reference's vectors, the next blocks' candidates.
     let mut mvs = vec![(0isize, 0isize); refs.len() * n];
     let (mut intra_t, mut best_t) = (0u64, 0u64);
     let mut pred = [0u16; B * B];
-    for by in 0..cur.rows {
+    for by in (0..cur.rows).step_by(step) {
         for bx in 0..cur.cols {
             let b = by * cur.cols + bx;
             let (x, y) = ((bx * B) as isize, (by * B) as isize);
@@ -130,8 +137,14 @@ pub(crate) fn costs(cur: &Plane, refs: &[&Plane]) -> (f64, f64) {
             }
             best_t += best;
         }
+        // (The rows passed over: the next one's candidates.)
+        for m in mvs.chunks_exact_mut(n) {
+            for to in by + 1..(by + step).min(cur.rows) {
+                m.copy_within(by * cur.cols..(by + 1) * cur.cols, to * cur.cols);
+            }
+        }
     }
-    let samples = (n * B * B) as f64;
+    let samples = (cur.rows.div_ceil(step) * cur.cols * B * B) as f64;
     (intra_t as f64 / samples, best_t as f64 / samples)
 }
 

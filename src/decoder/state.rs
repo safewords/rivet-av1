@@ -31,6 +31,17 @@ impl PlaneBuf {
         }
     }
 
+    /// The plane whose samples are `data`, rows of `stride`.
+    #[cfg(all(feature = "encoder", feature = "gpu"))]
+    pub(crate) fn from_samples(data: Vec<u16>, stride: usize, h: usize) -> Self {
+        PlaneBuf {
+            data: data.into(),
+            stride,
+            w: stride,
+            h,
+        }
+    }
+
     #[inline(always)]
     pub(crate) fn get(&self, x: usize, y: usize) -> u16 {
         self.data[y * self.stride + x]
@@ -213,7 +224,7 @@ pub(crate) struct RefData {
     /// The frame in a device's memory. With a device, `frame` is a copy
     /// made for output, or by concealment.
     #[cfg(feature = "gpu")]
-    pub(crate) device: OnceLock<crate::gpu::DeviceFrame>,
+    pub(crate) device: OnceLock<Arc<crate::gpu::DeviceFrame>>,
     /// Where the frame's planes go when no slot holds it any more.
     pub(crate) pool: Option<Arc<Pool>>,
 }

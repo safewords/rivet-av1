@@ -143,7 +143,7 @@ impl TileDecoder<'_, '_> {
         if start_x >= max_x || start_y >= max_y {
             return Ok(());
         }
-        if !self.b.is_inter && self.pass != Pass::Parse {
+        if !self.b.is_inter && !matches!(self.pass, Pass::Parse | Pass::Write) {
             if (plane == 0 && self.b.palette_size_y > 0)
                 || (plane != 0 && self.b.palette_size_uv > 0)
             {
@@ -209,6 +209,9 @@ impl TileDecoder<'_, '_> {
                         self.reconstruct_decode(plane, start_x, start_y, tx_sz, eob, dequantised);
                     }
                 }
+                Pass::Write => {
+                    self.coeffs_dequantised(plane, start_x, start_y, tx_sz);
+                }
                 Pass::Parse => {
                     let (eob, dequantised) =
                         self.coeffs_dequantised(plane, start_x, start_y, tx_sz);
@@ -225,7 +228,10 @@ impl TileDecoder<'_, '_> {
         // The transform sizes are mode info, the parsing walk's to write;
         // `BlockDecoded` is asked by intra prediction alone.
         let cols = self.f.ms;
-        let (sizes, decoded) = (self.pass != Pass::Recon, self.pass != Pass::Parse);
+        let (sizes, decoded) = (
+            self.pass != Pass::Recon,
+            !matches!(self.pass, Pass::Parse | Pass::Write),
+        );
         for i in 0..step_y {
             for j in 0..step_x {
                 let rr = (row >> sub_y) + i;

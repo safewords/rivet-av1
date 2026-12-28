@@ -1837,6 +1837,7 @@ pub(crate) mod tests {
             mi_cols,
             ms,
             mi: mi.into(),
+            mi_kept: usize::MAX,
             tx_types: Vec::new(),
             lf_tx_sizes: lf_tx_sizes.map(Into::into),
             palette_colors: [Vec::new(), Vec::new()],

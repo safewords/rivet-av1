@@ -40,18 +40,91 @@ type Returned = Arc<Mutex<Vec<Buf>>>;
 /// A decoded frame in the device's memory: its planes, 16 bits a sample.
 pub(crate) struct DeviceFrame {
     planes: Vec<Plane>,
+    /// The encoder's: luma at half and a quarter of its size.
+    #[cfg_attr(not(feature = "encoder"), allow(dead_code))]
+    small: Vec<Plane>,
     returned: Returned,
 }
 
+/// What the encoder's driver (`super::enc`) does with a [`Gpu`].
+#[cfg(feature = "encoder")]
+mod encoding {
+    use super::*;
+    use crate::gpu::device::Read;
+
+    impl DeviceFrame {
+        pub(crate) fn planes(&self) -> &[Plane] {
+            &self.planes
+        }
+
+        pub(crate) fn small(&self) -> &[Plane] {
+            &self.small
+        }
+    }
+
+    impl Plane {
+        pub(crate) fn buf(&self) -> Buf {
+            self.buf
+        }
+    }
+
+    impl Gpu {
+        pub(crate) fn alloc(&mut self, len: usize) -> DeviceResult<Buf> {
+            self.device.get().alloc(len)
+        }
+
+        /// Gives back memory: what is launched may still use it.
+        pub(crate) fn free(&mut self, buf: Buf) {
+            self.device.get().free(buf);
+        }
+
+        /// Sets the first `len` bytes.
+        pub(crate) fn fill(&mut self, dst: Buf, len: usize, v: u8) -> DeviceResult<()> {
+            self.device.get().fill(dst, 0, len, v)
+        }
+
+        pub(crate) fn read(&mut self, src: Buf, len: usize) -> DeviceResult<Read> {
+            self.device.get().read(src, 0, len)
+        }
+
+        pub(crate) fn take(&mut self, read: Read, out: &mut [u8]) -> DeviceResult<()> {
+            self.stats.downloaded += out.len() as u64;
+            self.device.get().take(read, out)
+        }
+
+        pub(crate) fn download(&mut self, src: Buf, out: &mut [u8]) -> DeviceResult<()> {
+            self.download_at(src, 0, out)
+        }
+
+        pub(crate) fn download_at(
+            &mut self,
+            src: Buf,
+            offset: usize,
+            out: &mut [u8],
+        ) -> DeviceResult<()> {
+            self.stats.downloaded += out.len() as u64;
+            self.device.get().download(src, offset, out)
+        }
+
+        pub(crate) fn frame_of(&self, planes: Vec<Plane>, small: Vec<Plane>) -> DeviceFrame {
+            DeviceFrame {
+                planes,
+                small,
+                returned: self.returned.clone(),
+            }
+        }
+    }
+}
+
 #[derive(Clone, Copy, Default)]
-struct Plane {
+pub(crate) struct Plane {
     buf: Buf,
-    stride: usize,
-    rows: usize,
+    pub(crate) stride: usize,
+    pub(crate) rows: usize,
 }
 
 impl Plane {
-    fn at(&self) -> *mut u16 {
+    pub(crate) fn at(&self) -> *mut u16 {
         self.buf.ptr as usize as *mut u16
     }
 }
@@ -59,7 +132,7 @@ impl Plane {
 impl Drop for DeviceFrame {
     fn drop(&mut self) {
         let mut r = self.returned.lock().unwrap_or_else(|e| e.into_inner());
-        r.extend(self.planes.iter().map(|p| p.buf));
+        r.extend(self.planes.iter().chain(&self.small).map(|p| p.buf));
     }
 }
 
@@ -263,7 +336,10 @@ impl Gpu {
     }
 
     /// Runs `what` unless the device has failed, and keeps its failure.
-    fn guarded<T>(&mut self, what: impl FnOnce(&mut Self) -> DeviceResult<T>) -> DeviceResult<T> {
+    pub(super) fn guarded<T>(
+        &mut self,
+        what: impl FnOnce(&mut Self) -> DeviceResult<T>,
+    ) -> DeviceResult<T> {
         self.check()?;
         let r = what(self);
         if let Err(e) = &r {
@@ -272,7 +348,7 @@ impl Gpu {
         r
     }
 
-    fn plane(&mut self, stride: usize, rows: usize) -> DeviceResult<Plane> {
+    pub(super) fn plane(&mut self, stride: usize, rows: usize) -> DeviceResult<Plane> {
         let len = stride * rows * 2;
         let mut returned = self.returned.lock().unwrap_or_else(|e| e.into_inner());
         self.spare.append(&mut returned);
@@ -313,12 +389,22 @@ impl Gpu {
         Ok(b)
     }
 
-    fn upload(&mut self, dst: Buf, data: &[u8]) -> DeviceResult<()> {
-        self.stats.uploaded += data.len() as u64;
-        self.device.get().upload(dst, 0, data)
+    pub(super) fn upload(&mut self, dst: Buf, data: &[u8]) -> DeviceResult<()> {
+        self.upload_at(dst, 0, data)
     }
 
-    fn launch(&mut self, kernel: &Kernel, params: Buf, first: u32, count: u32) -> DeviceResult<()> {
+    pub(super) fn upload_at(&mut self, dst: Buf, at: usize, data: &[u8]) -> DeviceResult<()> {
+        self.stats.uploaded += data.len() as u64;
+        self.device.get().upload(dst, at, data)
+    }
+
+    pub(super) fn launch(
+        &mut self,
+        kernel: &Kernel,
+        params: Buf,
+        first: u32,
+        count: u32,
+    ) -> DeviceResult<()> {
         if count == 0 {
             return Ok(());
         }
@@ -341,7 +427,7 @@ impl Gpu {
             return Err(DeviceError("a reference frame that was lost".into()));
         };
         let d = self.send(frame)?;
-        Ok(r.device.get_or_init(|| d))
+        Ok(r.device.get_or_init(|| Arc::new(d)))
     }
 
     /// A frame of host memory, on the device.
@@ -356,6 +442,7 @@ impl Gpu {
         }
         Ok(DeviceFrame {
             planes,
+            small: Vec::new(),
             returned: self.returned.clone(),
         })
     }
@@ -728,6 +815,7 @@ impl Gpu {
         self.spare.extend(used.iter().map(|u| u.buf));
         Ok(DeviceFrame {
             planes: lr,
+            small: Vec::new(),
             returned: self.returned.clone(),
         })
     }

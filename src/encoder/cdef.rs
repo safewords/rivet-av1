@@ -337,7 +337,7 @@ fn measure_block(
 }
 
 /// The damping a quantiser gets: stronger filtering at coarser ones.
-fn damping_for(qidx: u32) -> u32 {
+pub(crate) fn damping_for(qidx: u32) -> u32 {
     (qidx >> 6).min(3)
 }
 

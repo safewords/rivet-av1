@@ -40,7 +40,7 @@ use crate::tables::*;
 /// The sum of squares of the residual the inverse transform makes of a
 /// coefficient of 1 (in `Dequant`), for each transform size and type:
 /// measured once, on large impulses, over the first few positions.
-fn energy(tx_sz: usize, tx_type: usize) -> f64 {
+pub(crate) fn energy(tx_sz: usize, tx_type: usize) -> f64 {
     static CACHE: OnceLock<Vec<AtomicU64>> = OnceLock::new();
     let cache = CACHE.get_or_init(|| (0..TX_SIZES_ALL * 16).map(|_| AtomicU64::new(0)).collect());
     let slot = &cache[tx_sz * 16 + tx_type];
