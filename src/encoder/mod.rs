@@ -59,6 +59,9 @@ const HYSTERESIS: f64 = 0.1;
 /// The default [`Config::speed`].
 pub const DEFAULT_SPEED: u32 = 4;
 
+/// The `seq_level_idx` that names no limits (A.3).
+const MAX_PARAMETERS: u32 = 31;
+
 /// The default [`Config::altref`]: groups of 16 frames (−1 % BD-rate
 /// against groups of 8, and against 32, on the test clips).
 pub const DEFAULT_ALTREF: u32 = 16;
@@ -151,6 +154,11 @@ pub struct Config {
     /// holds. Off by default; about 17 bits a frame header, 15 more for
     /// each reference of an inter frame.
     pub frame_ids: bool,
+    /// `seq_level_idx[ 0 ]`, written as it is, in the Main tier: what a
+    /// decoder must be able to do. 31 by default, "maximum parameters", which
+    /// promises nothing; [`Config::lowest_level`] has the level for a frame
+    /// rate, which the encoder does not know.
+    pub level: u32,
 }
 
 /// The encoder's coding tools, each switchable (for measurement, or to
@@ -714,7 +722,18 @@ impl Config {
             chroma: ChromaFormat::Yuv420,
             film_grain: false,
             frame_ids: false,
+            level: MAX_PARAMETERS,
         }
+    }
+
+    /// The lowest level (`seq_level_idx`) whose limits (A.3) hold these
+    /// settings at `fps` frames a second: the frame's size, the rates of
+    /// samples and of frames, the tiles, and the bits, if there is a target
+    /// for them (without one, how many bits a stream takes is not known when
+    /// its header is written). 31 when no level does.
+    pub fn lowest_level(&self, fps: f64) -> u32 {
+        let bits = self.target_bits_per_frame.map_or(0.0, |b| b as f64 * fps);
+        crate::decoder::lowest_level(self.width, self.height, fps, self.tile_cols_log2, bits)
     }
 
     /// The chroma format coded: [`Config::chroma`], or monochrome.
@@ -1047,7 +1066,7 @@ impl Encoder {
             frame_presentation_time_length_minus_1: 0,
             operating_points_cnt_minus_1: 0,
             operating_point_idc: vec![0],
-            seq_level_idx: vec![31],
+            seq_level_idx: vec![cfg.level],
             seq_tier: vec![0],
             decoder_model_present_for_this_op: vec![false],
             num_units_in_display_tick: 0,

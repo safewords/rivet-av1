@@ -208,6 +208,46 @@ fn level(seq_level_idx: u32) -> Option<Level> {
     })
 }
 
+/// See `encoder::Config::lowest_level`.
+pub(crate) fn lowest_level(w: u32, h: u32, fps: f64, tile_cols_log2: u32, bits: f64) -> u32 {
+    // Tiles are at most 4096 samples wide and 4096 * 2304 in all.
+    let cols = (1u64 << tile_cols_log2.min(6)).max(u64::from(w.div_ceil(4096)));
+    let area = u64::from(w) * u64::from(h);
+    let tiles = cols.max(area.div_ceil(4096 * 2304));
+    let rate = area as f64 * fps;
+    (0..=19)
+        .find(|&idx| {
+            let Some(l) = level(idx) else { return false };
+            area <= l.max_pic_size
+                && w <= l.max_h_size
+                && h <= l.max_v_size
+                && rate <= l.max_display_rate as f64
+                && rate <= l.max_decode_rate as f64
+                && fps <= l.max_header_rate as f64
+                && tiles <= l.max_tiles
+                && cols <= l.max_tile_cols as u64
+                && bits <= max_main_mbps(idx) * 1e6
+        })
+        .unwrap_or(31)
+}
+
+/// `MainMbps` of A.3: the Main tier's megabits a second.
+fn max_main_mbps(seq_level_idx: u32) -> f64 {
+    match seq_level_idx {
+        0 => 1.5,
+        1 => 3.0,
+        4 => 6.0,
+        5 => 10.0,
+        8 => 12.0,
+        9 => 20.0,
+        12 => 30.0,
+        13 => 40.0,
+        14..=16 => 60.0,
+        17 => 100.0,
+        _ => 160.0,
+    }
+}
+
 /// The level of the operating point being decoded.
 fn level_of(seq: &SequenceHeader) -> Option<Level> {
     level(*seq.seq_level_idx.get(seq.op)?)
@@ -437,6 +477,32 @@ fn per_second(seq: &SequenceHeader) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_lowest_level_of_everyday_sizes() {
+        for (w, h, fps, bits, want) in [
+            (640, 360, 30.0, 0.0, 1),
+            (854, 480, 30.0, 0.0, 4),
+            (1280, 720, 30.0, 0.0, 5),
+            (1280, 720, 60.0, 0.0, 8),
+            (1920, 1080, 30.0, 0.0, 8),
+            (1920, 1080, 30.0, 15e6, 9),
+            (1920, 1080, 60.0, 0.0, 9),
+            (1080, 1920, 30.0, 0.0, 8),
+            (3840, 2160, 30.0, 0.0, 12),
+            (3840, 2160, 60.0, 0.0, 13),
+            (7680, 4320, 60.0, 0.0, 17),
+            (20000, 100, 30.0, 0.0, 31),
+        ] {
+            assert_eq!(
+                lowest_level(w, h, fps, 0, bits),
+                want,
+                "{w}x{h} at {fps}, {bits}"
+            );
+        }
+        // Eight tile columns: level 4.0 is the first with room for them.
+        assert_eq!(lowest_level(640, 360, 30.0, 3, 0.0), 8);
+    }
     use crate::header::TileInfo;
 
     /// A sequence header (a committed vector's), with frame ids of

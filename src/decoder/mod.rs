@@ -8,6 +8,7 @@
 //! reference update and, on output, film grain synthesis.
 
 mod conformance;
+pub(crate) use conformance::lowest_level;
 mod encode_mode;
 mod flight;
 pub(crate) mod grain;
