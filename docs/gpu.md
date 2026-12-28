@@ -121,5 +121,6 @@ cargo test --release --features gpu --lib cost_at -- --ignored --nocapture
 ```
 
 The last prints the numbers above. The kernels also compile to PTX with no
-unresolved symbol. They have not yet run on an NVIDIA card: neither the
-result nor the speed there is measured.
+unresolved symbol. Through rivet they have run on a GeForce GTX 1080, an RTX
+2060 SUPER and an RTX 5060, every frame as from the software decoder; rivet's
+`docs/codec-decode.md` ("CUDA cores") has the tests and the speeds.

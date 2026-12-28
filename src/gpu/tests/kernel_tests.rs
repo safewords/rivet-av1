@@ -6,6 +6,7 @@
 use super::super::Gpu;
 use super::super::device::{Device, HostDevice, Kernel, bytes_of};
 use super::super::kernels::*;
+use crate::consts::round2;
 use crate::consts::*;
 use crate::decoder::postfilter::tests::{Rng, random_frame};
 use crate::decoder::{FrameCtx, LrPlane, filter_frame};
@@ -15,7 +16,7 @@ fn more_filters(f: &mut FrameCtx, r: &mut Rng, case: usize) {
     let seq = std::sync::Arc::make_mut(&mut f.seq);
     seq.enable_cdef = case % 4 != 3;
     let h = &mut f.hdr;
-    if case % 5 == 0 {
+    if case.is_multiple_of(5) {
         h.loop_filter_level = [0; 4];
     }
     h.cdef_damping = 3 + r.rnd(4) as i32;
@@ -30,7 +31,7 @@ fn more_filters(f: &mut FrameCtx, r: &mut Rng, case: usize) {
     f.cdef_idx = (0..f.cdef_stride * ((f.mi_rows >> 4) + 2))
         .map(|_| r.rnd(9) as i8 - 1)
         .collect();
-    if case % 2 == 0 {
+    if case.is_multiple_of(2) {
         let denom = 9 + r.rnd(8) as u32;
         h.use_superres = true;
         h.superres_denom = denom;

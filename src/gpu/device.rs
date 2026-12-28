@@ -50,8 +50,18 @@ pub struct Kernel {
     pub host: unsafe fn(params: *const u8, item: u32),
 }
 
+/// A copy out of device memory that [`Device::read`] began.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Read {
+    /// Which of the device's.
+    pub id: u64,
+    /// The size in bytes.
+    pub len: usize,
+}
+
 /// Memory and launches. Calls take effect in the order they are made; only
-/// [`Device::download`] and [`Device::finish`] have to wait for them.
+/// [`Device::download`], [`Device::take`] and [`Device::finish`] have to wait
+/// for them.
 pub trait Device: Send {
     /// Allocates `len` bytes, aligned to 256, contents undefined.
     fn alloc(&mut self, len: usize) -> DeviceResult<Buf>;
@@ -64,6 +74,20 @@ pub trait Device: Send {
     fn fill(&mut self, dst: Buf, offset: usize, len: usize, value: u8) -> DeviceResult<()>;
     /// Copies from `offset` bytes into `src`, after everything before it.
     fn download(&mut self, src: Buf, offset: usize, out: &mut [u8]) -> DeviceResult<()>;
+    /// Begins copying `len` bytes from `offset` bytes into `src`, as they are
+    /// after everything before this call, and does not wait for them. Calls
+    /// after it (another picture's launches) run on while the copy is
+    /// waited for.
+    fn read(&mut self, src: Buf, offset: usize, len: usize) -> DeviceResult<Read>;
+    /// Whether [`Device::take`] would give `read` without waiting. A device
+    /// that cannot tell says that it would.
+    fn arrived(&mut self, _read: &Read) -> DeviceResult<bool> {
+        Ok(true)
+    }
+    /// Waits for a copy, and for no call made after its [`Device::read`], and
+    /// gives its bytes to `out`, which is as long as it is. Copies may be
+    /// taken in any order; one never taken is dropped with the device.
+    fn take(&mut self, read: Read, out: &mut [u8]) -> DeviceResult<()>;
     /// Runs `kernel` for the items `first..first + count`, in no order. The
     /// parameter block is `params`, in device memory; a launch sees it as it
     /// was when the launch was made.
@@ -85,6 +109,8 @@ pub unsafe fn bytes_of<T: Copy>(v: &[T]) -> &[u8] {
 pub struct HostDevice {
     threads: usize,
     bufs: std::collections::HashMap<u64, Box<[Block]>>,
+    reads: std::collections::HashMap<u64, Vec<u8>>,
+    next_read: u64,
     launches: u64,
     items: u64,
 }
@@ -100,6 +126,8 @@ impl HostDevice {
         HostDevice {
             threads: threads.max(1),
             bufs: std::collections::HashMap::new(),
+            reads: std::collections::HashMap::new(),
+            next_read: 0,
             launches: 0,
             items: 0,
         }
@@ -168,6 +196,29 @@ impl Device for HostDevice {
         // SAFETY: `at` checked the range; `out` is not device memory.
         unsafe { std::ptr::copy_nonoverlapping(p, out.as_mut_ptr(), out.len()) };
         Ok(())
+    }
+
+    fn read(&mut self, src: Buf, offset: usize, len: usize) -> DeviceResult<Read> {
+        let mut bytes = vec![0; len];
+        self.download(src, offset, &mut bytes)?;
+        let id = self.next_read;
+        self.next_read += 1;
+        self.reads.insert(id, bytes);
+        Ok(Read { id, len })
+    }
+
+    fn take(&mut self, read: Read, out: &mut [u8]) -> DeviceResult<()> {
+        match self.reads.remove(&read.id) {
+            Some(bytes) if bytes.len() == out.len() => {
+                out.copy_from_slice(&bytes);
+                Ok(())
+            }
+            _ => Err(DeviceError(format!(
+                "{} bytes for a copy of {} bytes",
+                out.len(),
+                read.len
+            ))),
+        }
     }
 
     fn run(&mut self, kernel: &Kernel, params: Buf, first: u32, count: u32) -> DeviceResult<()> {
@@ -242,6 +293,23 @@ mod tests {
                 assert_eq!(u32::from_ne_bytes(*b), want, "item {i} of {n}");
             }
         }
+    }
+
+    #[test]
+    fn a_read_is_of_the_time_it_began() {
+        let mut d = HostDevice::new(1);
+        let b = d.alloc(16).unwrap();
+        d.fill(b, 0, 16, 1).unwrap();
+        let one = d.read(b, 4, 8).unwrap();
+        d.fill(b, 0, 16, 2).unwrap();
+        let two = d.read(b, 0, 16).unwrap();
+        d.free(b);
+        let mut got = [0; 16];
+        d.take(two, &mut got).unwrap();
+        assert_eq!(got, [2; 16]);
+        d.take(one, &mut got[..8]).unwrap();
+        assert_eq!(got[..8], [1; 8]);
+        assert!(d.read(b, 0, 1).is_err());
     }
 
     #[test]

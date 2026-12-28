@@ -19,6 +19,9 @@
 pub(crate) mod tables;
 
 use tables::*;
+pub(crate) use tables::{
+    CDEF_DIRECTIONS, CDEF_PRI_TAPS, CDEF_UV_DIR, DR_INTRA_DERIVATIVE, SUBPEL_FILTERS,
+};
 
 /// A command and a part of it: what one item of a launch works on.
 #[repr(C)]
@@ -323,7 +326,7 @@ pub struct Picture {
 
 impl Picture {
     #[inline(always)]
-    fn sub(&self, plane: usize) -> (u32, u32) {
+    pub(crate) fn sub(&self, plane: usize) -> (u32, u32) {
         if plane == 0 {
             (0, 0)
         } else {
@@ -332,13 +335,13 @@ impl Picture {
     }
 
     #[inline(always)]
-    fn max(&self) -> i32 {
+    pub(crate) fn max(&self) -> i32 {
         (1 << self.bit_depth) - 1
     }
 
     /// The address of a sample of `CurrFrame`.
     #[inline(always)]
-    fn at(&self, plane: usize, x: u32, y: u32) -> *mut u16 {
+    pub(crate) fn at(&self, plane: usize, x: u32, y: u32) -> *mut u16 {
         get(&self.cur, plane)
             .wrapping_add(y as usize * get(&self.stride, plane) as usize + x as usize)
     }
@@ -349,7 +352,7 @@ impl Picture {
 /// # Safety
 /// It is there and no other item is writing it.
 #[inline(always)]
-unsafe fn load<T: Copy>(p: *const T, i: u32) -> T {
+pub(crate) unsafe fn load<T: Copy>(p: *const T, i: u32) -> T {
     // SAFETY: the caller's.
     unsafe { *p.add(i as usize) }
 }
@@ -358,28 +361,28 @@ unsafe fn load<T: Copy>(p: *const T, i: u32) -> T {
 /// that a debug build stops at; on the card, where a panic would bring its
 /// formatting along, it reads the last element.
 #[inline(always)]
-fn get<T: Copy, const N: usize>(a: &[T; N], i: usize) -> T {
+pub(crate) fn get<T: Copy, const N: usize>(a: &[T; N], i: usize) -> T {
     debug_assert!(i < N);
     a[i.min(N - 1)]
 }
 
 /// [`get`], without copying.
 #[inline(always)]
-fn of<T, const N: usize>(a: &[T; N], i: usize) -> &T {
+pub(crate) fn of<T, const N: usize>(a: &[T; N], i: usize) -> &T {
     debug_assert!(i < N);
     &a[i.min(N - 1)]
 }
 
 /// [`get`], to write.
 #[inline(always)]
-fn at_mut<T, const N: usize>(a: &mut [T; N], i: usize) -> &mut T {
+pub(crate) fn at_mut<T, const N: usize>(a: &mut [T; N], i: usize) -> &mut T {
     debug_assert!(i < N);
     &mut a[i.min(N - 1)]
 }
 
 /// `x` between `lo` and `hi` (the standard one panics if they are not in
 /// order).
-trait Clip {
+pub(crate) trait Clip {
     fn clip(self, lo: i32, hi: i32) -> i32;
 }
 
@@ -392,7 +395,7 @@ impl Clip for i32 {
 }
 
 #[inline(always)]
-fn round2(x: i32, n: u32) -> i32 {
+pub(crate) fn round2(x: i32, n: u32) -> i32 {
     if n == 0 { x } else { (x + (1 << (n - 1))) >> n }
 }
 
@@ -402,12 +405,12 @@ fn round2_64(x: i64, n: u32) -> i64 {
 }
 
 #[inline(always)]
-fn round2signed(x: i32, n: u32) -> i32 {
+pub(crate) fn round2signed(x: i32, n: u32) -> i32 {
     if x < 0 { -round2(-x, n) } else { round2(x, n) }
 }
 
 #[inline(always)]
-fn floor_log2(x: u32) -> i32 {
+pub(crate) fn floor_log2(x: u32) -> i32 {
     31 - x.leading_zeros() as i32
 }
 
@@ -804,14 +807,14 @@ impl Line<'_> {
     }
 }
 
-const KIND_DCT: u32 = 0;
-const KIND_ADST: u32 = 1;
-const KIND_IDENTITY: u32 = 2;
+pub(crate) const KIND_DCT: u32 = 0;
+pub(crate) const KIND_ADST: u32 = 1;
+pub(crate) const KIND_IDENTITY: u32 = 2;
 
 /// Which 1D transforms `tx_type` is made of, rows and columns; the types
 /// are the specification's, in its order (`DCT_DCT`, `ADST_DCT`, ...).
 #[inline(always)]
-fn kinds(tx_type: u8) -> (u32, u32) {
+pub(crate) fn kinds(tx_type: u8) -> (u32, u32) {
     const D: u32 = KIND_DCT;
     const A: u32 = KIND_ADST;
     const I: u32 = KIND_IDENTITY;
@@ -842,10 +845,23 @@ fn flips(tx_type: u8) -> (bool, bool) {
     )
 }
 
+/// `v`, which is the same for every item, as a number that a compiler has to
+/// take for `item`'s own; `item` is less than `1 << 31`.
+///
+/// NVIDIA's compiler (seen with driver 595 on an RTX 5060) keeps what it
+/// knows to be the same for a group of 32 threads in one register for them
+/// all. Where those threads then went separate ways inside [`transform`],
+/// because their blocks differ in size, the first way out overwrote the
+/// clamp's bounds for the others: their columns came out as the lower bound.
+#[inline(always)]
+pub(crate) fn own(v: u32, item: u32) -> u32 {
+    v + (item >> 31)
+}
+
 /// One 1D transform of `1 << n` values, its intermediates clamped to `r`
-/// bits.
+/// bits, which must be [`own`].
 #[inline(never)]
-fn transform(t: &mut [i32; 64], kind: u32, n: u32, r: u32) {
+pub(crate) fn transform(t: &mut [i32; 64], kind: u32, n: u32, r: u32) {
     let mut l = Line {
         t,
         lo: -(1 << (r - 1)),
@@ -908,7 +924,7 @@ pub unsafe fn av1_tx_rows(p: &Picture, item: u32) {
             }
             .wht(2);
         } else {
-            transform(&mut t, kind, n, p.bit_depth + 8);
+            transform(&mut t, kind, n, own(p.bit_depth + 8, item));
         }
         let mut j = 0;
         while j < w {
@@ -941,7 +957,7 @@ pub unsafe fn av1_tx_columns(p: &Picture, item: u32) {
     let (_, kind) = kinds(tx.tx_type);
     let (flip, _) = flips(tx.tx_type);
     let shift = if lossless { 0 } else { 4 };
-    let r = (p.bit_depth + 6).max(16);
+    let r = own((p.bit_depth + 6).max(16), item);
     let (lo, hi) = (-(1i32 << (r - 1)), (1i32 << (r - 1)) - 1);
     let last = w.min(first + TX_LINES);
     let mut j = first;
@@ -1014,7 +1030,7 @@ pub unsafe fn av1_add(p: &Picture, item: u32) {
 
 /// Eight by eight values of a prediction, before the rounding that makes
 /// samples of them.
-type Values = [i32; 64];
+pub(crate) type Values = [i32; 64];
 
 /// The columns `x..x + w` and rows `y..y + h` (8 at most) of the block
 /// prediction `from`, by the block inter prediction process (7.11.3.4) or
@@ -1028,7 +1044,7 @@ type Values = [i32; 64];
 /// The reference is there.
 #[allow(clippy::too_many_arguments)]
 #[inline(never)]
-unsafe fn predict(
+pub(crate) unsafe fn predict(
     p: &Picture,
     plane: usize,
     from: &Pred,
@@ -1405,7 +1421,7 @@ fn upsample_edge(e: &mut EdgeRow, size: usize, max: i32) {
 }
 
 #[inline(always)]
-fn smooth_weight(log2: u8, i: u32) -> i32 {
+pub(crate) fn smooth_weight(log2: u8, i: u32) -> i32 {
     let i = i as usize;
     match log2 {
         2 => get(&SM_WEIGHTS_TX_4X4, i),
@@ -1427,6 +1443,39 @@ pub unsafe fn av1_intra(p: &Picture, item: u32) {
         let piece = load(p.intra_items, item);
         (load(p.intras, piece.cmd), piece)
     };
+    let w = 1u32 << b.log2w;
+    let whole = b.mode == INTRA_CFL;
+    let size = if whole { 64 } else { INTRA_PIECE };
+    let (x0, y0) = (piece.x as u32 * INTRA_PIECE, piece.y as u32 * INTRA_PIECE);
+    let max = p.max();
+    let to = p.at(b.plane.min(2) as usize, b.x as u32, b.y as u32);
+    let stride = get(&p.stride, b.plane.min(2) as usize);
+    // SAFETY: the block's own samples and residual.
+    unsafe {
+        intra_piece(p, &b, [x0, y0, x0 + size, y0 + size], |x, y, v| {
+            let r = if b.residual == NO_RESIDUAL {
+                0
+            } else {
+                load(p.residual, b.residual + y * w + x)
+            };
+            *to.add((y * stride + x) as usize) = v.wrapping_add(r).clip(0, max) as u16;
+        });
+    }
+}
+
+/// The columns `x0..x1` and rows `y0..y1` (as far as the block goes) of an
+/// intra prediction, given to `put` as `(x, y, value)` in the block; a
+/// recursive filter's block is put in the picture whole instead.
+///
+/// # Safety
+/// Everything the block's edges are in is final.
+#[inline(always)]
+pub(crate) unsafe fn intra_piece(
+    p: &Picture,
+    b: &Intra,
+    [x0, y0, x1, y1]: [u32; 4],
+    mut put: impl FnMut(u32, u32, i32),
+) {
     let plane = b.plane.min(2) as usize;
     let (bx, by) = (b.x as u32, b.y as u32);
     let (w, h) = (1u32 << b.log2w, 1u32 << b.log2h);
@@ -1498,7 +1547,7 @@ pub unsafe fn av1_intra(p: &Picture, item: u32) {
 
     if b.mode == INTRA_FILTER {
         // SAFETY: this item has the whole block.
-        unsafe { filter_intra(p, &b, &above, &left) };
+        unsafe { filter_intra(p, b, &above, &left) };
         return;
     }
 
@@ -1524,7 +1573,7 @@ pub unsafe fn av1_intra(p: &Picture, item: u32) {
                 let mut j = 0;
                 while j < w {
                     // SAFETY: the luma of the block, which is final.
-                    average += unsafe { luma_at(p, &b, j, i) };
+                    average += unsafe { luma_at(p, b, j, i) };
                     j += 1;
                 }
                 i += 1;
@@ -1573,13 +1622,9 @@ pub unsafe fn av1_intra(p: &Picture, item: u32) {
     let a = |i: i32| get(&above, (EDGE_OFF as i32 + i) as usize) as i32;
     let l = |i: i32| get(&left, (EDGE_OFF as i32 + i) as usize) as i32;
 
-    let whole = b.mode == INTRA_CFL;
-    let size = if whole { 64 } else { INTRA_PIECE };
-    let (x0, y0) = (piece.x as u32 * INTRA_PIECE, piece.y as u32 * INTRA_PIECE);
-    let (x1, y1) = (w.min(x0 + size), h.min(y0 + size));
+    let (x1, y1) = (w.min(x1), h.min(y1));
     let mut y = y0;
     while y < y1 {
-        let row = p.at(plane, bx, by + y);
         let (i, wi) = (y as i32, w as i32);
         let mut x = x0;
         while x < x1 {
@@ -1588,7 +1633,7 @@ pub unsafe fn av1_intra(p: &Picture, item: u32) {
                 INTRA_DC => dc,
                 INTRA_CFL => {
                     // SAFETY: the luma of the block, which is final.
-                    let l = unsafe { luma_at(p, &b, x, y) };
+                    let l = unsafe { luma_at(p, b, x, y) };
                     (dc + round2signed(b.alpha as i32 * (l - average), 6)).clip(0, max)
                 }
                 INTRA_PALETTE => {
@@ -1672,15 +1717,7 @@ pub unsafe fn av1_intra(p: &Picture, item: u32) {
                     }
                 }
             };
-            // SAFETY: the block's own samples and residual.
-            unsafe {
-                let r = if b.residual == NO_RESIDUAL {
-                    0
-                } else {
-                    load(p.residual, b.residual + y * w + x)
-                };
-                *row.add(x as usize) = v.wrapping_add(r).clip(0, max) as u16;
-            }
+            put(x, y, v);
             x += 1;
         }
         y += 1;
@@ -1693,7 +1730,7 @@ pub unsafe fn av1_intra(p: &Picture, item: u32) {
 /// # Safety
 /// It is in the plane.
 #[inline(always)]
-unsafe fn luma_at(p: &Picture, b: &Intra, x: u32, y: u32) -> i32 {
+pub(crate) unsafe fn luma_at(p: &Picture, b: &Intra, x: u32, y: u32) -> i32 {
     let (sx, sy) = (p.ssx, p.ssy);
     let lx = ((b.x as u32 + x) << sx).min(b.px as u32 - (1 << sx));
     let ly = ((b.y as u32 + y) << sy).min(b.py as u32 - (1 << sy));
@@ -1788,8 +1825,16 @@ unsafe fn filter_intra(p: &Picture, b: &Intra, above: &EdgeRow, left: &EdgeRow) 
 /// # Safety
 /// See [`Picture`]; and the prediction, or the vertical edges, are done.
 pub unsafe fn av1_deblock(p: &Picture, item: u32) {
-    // SAFETY: the edge is in the array.
-    let e = unsafe { load(p.edges, item) };
+    // SAFETY: the edge is in the array, and the caller's.
+    unsafe { deblock_edge(p, &load(p.edges, item)) }
+}
+
+/// [`av1_deblock`] of the edge `e`.
+///
+/// # Safety
+/// As [`av1_deblock`], and the edge's samples are in the picture.
+#[inline(always)]
+pub(crate) unsafe fn deblock_edge(p: &Picture, e: &Edge) {
     let plane = e.plane.min(2) as usize;
     let stride = get(&p.stride, plane) as isize;
     let (step, along) = if e.pass == 0 {
@@ -1912,7 +1957,7 @@ pub unsafe fn av1_deblock(p: &Picture, item: u32) {
 
 /// The CDEF direction process (7.15.2): `(yDir, var)`.
 #[inline(never)]
-fn cdef_direction(p: &Picture, x0: u32, y0: u32) -> (usize, i32) {
+pub(crate) fn cdef_direction(p: &Picture, x0: u32, y0: u32) -> (usize, i32) {
     let mut cost = [0i32; 8];
     let mut partial = [[0i32; 15]; 8];
     for i in 0..8usize {
@@ -1964,7 +2009,7 @@ fn cdef_direction(p: &Picture, x0: u32, y0: u32) -> (usize, i32) {
 }
 
 #[inline(always)]
-fn constrain(diff: i32, strength: i32, adjust: i32) -> i32 {
+pub(crate) fn constrain(diff: i32, strength: i32, adjust: i32) -> i32 {
     let a = diff.abs();
     let mag = a.min((strength - (a >> adjust)).max(0));
     if diff < 0 { -mag } else { mag }
@@ -1988,7 +2033,8 @@ pub unsafe fn av1_cdef(p: &Picture, item: u32) {
             0
         }
     };
-    let (y_pri, uv_pri) = (strength(0), strength(2));
+    let strengths = [strength(0), strength(1), strength(2), strength(3)];
+    let (y_pri, uv_pri) = (strengths[0], strengths[2]);
     let (y_dir, var) = if y_pri != 0 || uv_pri != 0 {
         cdef_direction(p, c8 * 8, r8 * 8)
     } else {
@@ -1996,97 +2042,125 @@ pub unsafe fn av1_cdef(p: &Picture, item: u32) {
     };
     let mut plane = 0;
     while plane < p.num_planes as usize {
-        let (sub_x, sub_y) = p.sub(plane);
-        let (pri, sec, dir) = if plane == 0 {
-            let scale = if var >> 6 != 0 {
-                floor_log2((var >> 6) as u32).min(12)
-            } else {
-                0
-            };
-            let dir = if y_pri == 0 { 0 } else { y_dir };
-            let pri = if var != 0 {
-                (y_pri * (4 + scale) + 8) >> 4
-            } else {
-                0
-            };
-            (pri, strength(1), dir)
-        } else {
-            let dir = if uv_pri == 0 {
-                0
-            } else {
-                get(of(of(&CDEF_UV_DIR, p.ssx as usize), p.ssy as usize), y_dir)
-            };
-            (uv_pri, strength(3), dir)
-        };
-        let damping = p.cdef_damping + shift as i32 - (plane > 0) as i32;
-        let adjust = |s: i32| {
-            if s == 0 {
-                0
-            } else {
-                (damping - floor_log2(s as u32)).max(0)
-            }
-        };
-        let (pri_adjust, sec_adjust) = (adjust(pri), adjust(sec));
-        let kind = ((pri >> shift) & 1) as usize;
-        let (x0, y0) = ((c8 * 8) >> sub_x, (r8 * 8) >> sub_y);
-        let (w, h) = (8 >> sub_x, 8 >> sub_y);
-        let (xlim, ylim) = (get(&p.mi_w, plane) as i32, get(&p.mi_h, plane) as i32);
+        let to = get(&p.cdef, plane);
         let stride = get(&p.stride, plane);
-        let mut i = 0;
-        while i < h {
-            let mut j = 0;
-            while j < w {
-                let (px, py) = (x0 + j, y0 + i);
-                // SAFETY: a sample of the block.
-                let x = unsafe { *p.at(plane, px, py) } as i32;
-                let (mut sum, mut lo, mut hi) = (0, x, x);
-                // The CDEF filter process (7.15.3).
-                let mut tap = |d: usize, k: usize, sign: i32, weight: i32, s: i32, adjust: i32| {
-                    let [dy, dx] = get(&CDEF_DIRECTIONS[d & 7], k);
-                    let (tx, ty) = (px as i32 + sign * dx, py as i32 + sign * dy);
-                    if tx >= 0 && tx < xlim && ty >= 0 && ty < ylim {
-                        // SAFETY: a sample of the frame.
-                        let v = unsafe { *p.at(plane, tx as u32, ty as u32) } as i32;
-                        sum += weight * constrain(v - x, s, adjust);
-                        lo = lo.min(v);
-                        hi = hi.max(v);
+        cdef_plane(
+            p,
+            plane,
+            [c8, r8],
+            strengths,
+            p.cdef_damping,
+            (y_dir, var),
+            // SAFETY: the block's own sample.
+            |x, y, v| unsafe { *to.add((y * stride + x) as usize) = v as u16 },
+        );
+        plane += 1;
+    }
+}
+
+/// CDEF of the 8x8 luma block `(c8, r8)` or its chroma: each sample of
+/// `plane` given to `put` as `(x, y, value)`. `strengths` are the primary
+/// and secondary of luma, then of chroma, at the picture's bit depth, and
+/// `(y_dir, var)` what [`cdef_direction`] finds in the block.
+#[inline(always)]
+pub(crate) fn cdef_plane(
+    p: &Picture,
+    plane: usize,
+    [c8, r8]: [u32; 2],
+    strengths: [i32; 4],
+    damping: i32,
+    (y_dir, var): (usize, i32),
+    mut put: impl FnMut(u32, u32, i32),
+) {
+    let shift = p.bit_depth - 8;
+    let (y_pri, uv_pri) = (strengths[0], strengths[2]);
+    let (sub_x, sub_y) = p.sub(plane);
+    let (pri, sec, dir) = if plane == 0 {
+        let scale = if var >> 6 != 0 {
+            floor_log2((var >> 6) as u32).min(12)
+        } else {
+            0
+        };
+        let dir = if y_pri == 0 { 0 } else { y_dir };
+        let pri = if var != 0 {
+            (y_pri * (4 + scale) + 8) >> 4
+        } else {
+            0
+        };
+        (pri, strengths[1], dir)
+    } else {
+        let dir = if uv_pri == 0 {
+            0
+        } else {
+            get(of(of(&CDEF_UV_DIR, p.ssx as usize), p.ssy as usize), y_dir)
+        };
+        (uv_pri, strengths[3], dir)
+    };
+    let damping = damping + shift as i32 - (plane > 0) as i32;
+    let adjust = |s: i32| {
+        if s == 0 {
+            0
+        } else {
+            (damping - floor_log2(s as u32)).max(0)
+        }
+    };
+    let (pri_adjust, sec_adjust) = (adjust(pri), adjust(sec));
+    let kind = ((pri >> shift) & 1) as usize;
+    let (x0, y0) = ((c8 * 8) >> sub_x, (r8 * 8) >> sub_y);
+    let (w, h) = (8 >> sub_x, 8 >> sub_y);
+    let (xlim, ylim) = (get(&p.mi_w, plane) as i32, get(&p.mi_h, plane) as i32);
+    let mut i = 0;
+    while i < h {
+        let mut j = 0;
+        while j < w {
+            let (px, py) = (x0 + j, y0 + i);
+            // SAFETY: a sample of the block.
+            let x = unsafe { *p.at(plane, px, py) } as i32;
+            let (mut sum, mut lo, mut hi) = (0, x, x);
+            // The CDEF filter process (7.15.3).
+            let mut tap = |d: usize, k: usize, sign: i32, weight: i32, s: i32, adjust: i32| {
+                let [dy, dx] = get(&CDEF_DIRECTIONS[d & 7], k);
+                let (tx, ty) = (px as i32 + sign * dx, py as i32 + sign * dy);
+                if tx >= 0 && tx < xlim && ty >= 0 && ty < ylim {
+                    // SAFETY: a sample of the frame.
+                    let v = unsafe { *p.at(plane, tx as u32, ty as u32) } as i32;
+                    sum += weight * constrain(v - x, s, adjust);
+                    lo = lo.min(v);
+                    hi = hi.max(v);
+                }
+            };
+            for k in 0..2 {
+                for sign in [-1, 1] {
+                    // (A strength of zero adds nothing, and leaves the
+                    // other's taps as the bounds.)
+                    if pri != 0 {
+                        tap(dir, k, sign, CDEF_PRI_TAPS[kind & 1][k], pri, pri_adjust);
                     }
-                };
-                for k in 0..2 {
-                    for sign in [-1, 1] {
-                        // (A strength of zero adds nothing, and leaves the
-                        // other's taps as the bounds.)
-                        if pri != 0 {
-                            tap(dir, k, sign, CDEF_PRI_TAPS[kind & 1][k], pri, pri_adjust);
-                        }
-                        if sec != 0 {
-                            tap(
-                                dir + 6,
-                                k,
-                                sign,
-                                CDEF_SEC_TAPS[kind & 1][k],
-                                sec,
-                                sec_adjust,
-                            );
-                            tap(
-                                dir + 2,
-                                k,
-                                sign,
-                                CDEF_SEC_TAPS[kind & 1][k],
-                                sec,
-                                sec_adjust,
-                            );
-                        }
+                    if sec != 0 {
+                        tap(
+                            dir + 6,
+                            k,
+                            sign,
+                            CDEF_SEC_TAPS[kind & 1][k],
+                            sec,
+                            sec_adjust,
+                        );
+                        tap(
+                            dir + 2,
+                            k,
+                            sign,
+                            CDEF_SEC_TAPS[kind & 1][k],
+                            sec,
+                            sec_adjust,
+                        );
                     }
                 }
-                let v = (x + ((8 + sum - (sum < 0) as i32) >> 4)).clip(lo, hi);
-                // SAFETY: the block's own sample.
-                unsafe { *get(&p.cdef, plane).add((py * stride + px) as usize) = v as u16 };
-                j += 1;
             }
-            i += 1;
+            let v = (x + ((8 + sum - (sum < 0) as i32) >> 4)).clip(lo, hi);
+            put(px, py, v);
+            j += 1;
         }
-        plane += 1;
+        i += 1;
     }
 }
 

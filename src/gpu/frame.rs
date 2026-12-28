@@ -7,6 +7,7 @@ use super::Stats;
 use super::device::{Buf, Device, DeviceError, DeviceResult, Kernel, bytes_of};
 use super::kernels::{self as k, *};
 use super::lower::{Leveled, Lowered};
+use crate::consts::round2;
 use crate::consts::*;
 use crate::decoder::FrameCtx;
 use crate::decoder::postfilter;

@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use super::device::{Buf, Device, DeviceError, DeviceResult, HostDevice, Kernel};
+use super::device::{Buf, Device, DeviceError, DeviceResult, HostDevice, Kernel, Read};
 use super::kernels::{self, tables};
 use crate::{Decoder, Error, Frame};
 
@@ -173,7 +173,11 @@ fn commands_have_the_sizes_of_their_fields() {
 }
 
 /// A device that fails after so many calls, and counts them.
-struct Failing(HostDevice, u32, std::sync::Arc<AtomicU32>);
+pub(super) struct Failing(
+    pub(super) HostDevice,
+    pub(super) u32,
+    pub(super) std::sync::Arc<AtomicU32>,
+);
 
 impl Failing {
     fn count(&mut self) -> DeviceResult<()> {
@@ -205,6 +209,14 @@ impl Device for Failing {
     fn download(&mut self, src: Buf, offset: usize, out: &mut [u8]) -> DeviceResult<()> {
         self.count()?;
         self.0.download(src, offset, out)
+    }
+    fn read(&mut self, src: Buf, offset: usize, len: usize) -> DeviceResult<Read> {
+        self.count()?;
+        self.0.read(src, offset, len)
+    }
+    fn take(&mut self, read: Read, out: &mut [u8]) -> DeviceResult<()> {
+        self.count()?;
+        self.0.take(read, out)
     }
     fn run(&mut self, kernel: &Kernel, params: Buf, first: u32, count: u32) -> DeviceResult<()> {
         self.count()?;

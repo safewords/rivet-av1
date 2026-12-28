@@ -153,8 +153,7 @@ rules gives the error that names its rule (below).
 With the `gpu` feature, `Decoder::set_device` moves prediction, transforms
 and the in-loop filters to a GPU's compute cores, for cards with no AV1
 decoder of their own; the CPU decodes the syntax. The frames are the same,
-sample for sample. It is checked with the same kernels run on the CPU and has
-not yet run on a card. [docs/gpu.md](docs/gpu.md) has the design, what is
+sample for sample, on the three NVIDIA cards it has run on. [docs/gpu.md](docs/gpu.md) has the design, what is
 refused and the tests.
 
 ### Speed
