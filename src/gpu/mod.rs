@@ -7,7 +7,6 @@
 //! device's memory in one upload and launches the kernels of `kernels.rs`
 //! over them. `docs/gpu.md` has the whole design.
 
-pub mod device;
 #[cfg(feature = "encoder")]
 pub(crate) mod enc;
 pub(crate) mod frame;
@@ -16,6 +15,8 @@ pub(crate) mod lower;
 #[cfg(test)]
 mod tests;
 
+/// The device: `rivet-gpu`'s, at the path it had when each codec had its own.
+pub use ::gpu::device;
 pub(crate) use frame::{DeviceFrame, Gpu};
 
 /// What a decoder has had its device do, so far.

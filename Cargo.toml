@@ -18,6 +18,8 @@ exclude = [".github/", "tools/", "tests/vectors/"]
 name = "av1"
 
 [dependencies]
+# The `Device` that the `gpu` feature runs on: no dependencies of its own.
+gpu = { version = "0.1.0", package = "rivet-gpu", git = "https://github.com/safewords/rivet-gpu", branch = "develop", default-features = false, optional = true }
 thiserror = "2"
 
 [dev-dependencies]
@@ -33,7 +35,7 @@ encoder = []
 # `gpu`: record a stream's reconstruction (prediction, residuals, filters) as
 # commands and run them as kernels on a device (`src/gpu`), an NVIDIA card's
 # CUDA cores in rivet. The syntax is still decoded here, on the CPU.
-gpu = []
+gpu = ["dep:gpu"]
 
 # The encoder's examples and the tests that encode their streams.
 [[example]]
