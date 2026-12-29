@@ -760,11 +760,7 @@ impl Parser<'_, '_> {
     }
 
     fn superres_params(&mut self) -> Result<()> {
-        self.h.use_superres = if self.seq.enable_superres {
-            self.r.flag()?
-        } else {
-            false
-        };
+        self.h.use_superres = self.seq.enable_superres && self.r.flag()?;
         self.h.superres_denom = if self.h.use_superres {
             self.r.f(SUPERRES_DENOM_BITS)? + SUPERRES_DENOM_MIN
         } else {
@@ -894,11 +890,7 @@ impl Parser<'_, '_> {
         self.h.base_q_idx = self.r.f(8)?;
         self.h.delta_q_y_dc = self.read_delta_q()?;
         if c.num_planes > 1 {
-            let diff_uv_delta = if c.separate_uv_delta_q {
-                self.r.flag()?
-            } else {
-                false
-            };
+            let diff_uv_delta = c.separate_uv_delta_q && self.r.flag()?;
             self.h.delta_q_u_dc = self.read_delta_q()?;
             self.h.delta_q_u_ac = self.read_delta_q()?;
             if diff_uv_delta {
@@ -936,11 +928,8 @@ impl Parser<'_, '_> {
                 self.h.segmentation_update_data = true;
             } else {
                 self.h.segmentation_update_map = self.r.flag()?;
-                self.h.segmentation_temporal_update = if self.h.segmentation_update_map {
-                    self.r.flag()?
-                } else {
-                    false
-                };
+                self.h.segmentation_temporal_update =
+                    self.h.segmentation_update_map && self.r.flag()?;
                 self.h.segmentation_update_data = self.r.flag()?;
             }
             if self.h.segmentation_update_data {
@@ -1148,11 +1137,7 @@ impl Parser<'_, '_> {
                 }
             }
         }
-        self.h.skip_mode_present = if skip_mode_allowed {
-            self.r.flag()?
-        } else {
-            false
-        };
+        self.h.skip_mode_present = skip_mode_allowed && self.r.flag()?;
         Ok(())
     }
 

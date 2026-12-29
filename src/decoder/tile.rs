@@ -1027,13 +1027,11 @@ impl<'a, 'b> TileDecoder<'a, 'b> {
         self.read_delta_lf();
         self.read_deltas = false;
         self.b.ref_frame = [INTRA_FRAME, NONE];
-        self.b.use_intrabc = if self.f.hdr.allow_intrabc {
-            self.sd
+        self.b.use_intrabc = self.f.hdr.allow_intrabc
+            && self
+                .sd
                 .symbol(&mut self.cdf.intrabc, usize::from(self.plan.use_intrabc))
-                != 0
-        } else {
-            false
-        };
+                != 0;
         if self.b.use_intrabc {
             let b = &mut self.b;
             b.is_inter = true;
