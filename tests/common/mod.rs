@@ -134,6 +134,21 @@ impl Outcome {
     }
 }
 
+/// Has `dec` reconstruct its frames on the CPU as a device.
+#[cfg(feature = "gpu")]
+pub fn on_a_device(dec: &mut av1::Decoder) {
+    let threads = std::env::var("AV1_DECODE_THREADS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(4);
+    dec.set_device(Box::new(av1::gpu::device::HostDevice::new(threads)));
+}
+
+#[cfg(not(feature = "gpu"))]
+pub fn on_a_device(_: &mut av1::Decoder) {
+    panic!("AV1_GPU needs the `gpu` feature");
+}
+
 /// Decodes a vector and compares every shown frame with its MD5.
 pub fn run_vector(path: &Path) -> Outcome {
     let name = path.file_name().unwrap().to_string_lossy().to_string();
@@ -150,6 +165,11 @@ pub fn run_vector(path: &Path) -> Outcome {
         .and_then(|v| v.parse().ok())
     {
         dec.set_threads(n);
+    }
+    // AV1_GPU=1 reconstructs through a `HostDevice`: the kernels a GPU
+    // runs, on the CPU, on AV1_DECODE_THREADS threads (or 4).
+    if std::env::var("AV1_GPU").is_ok_and(|v| v != "0") {
+        on_a_device(&mut dec);
     }
     // AV1_FRAMES_IN_FLIGHT decodes with that many frames in flight: units
     // are queued and their results waited for a few units later.

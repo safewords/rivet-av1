@@ -30,6 +30,10 @@ default = ["encoder"]
 # the crate is a decoder alone, and none of the encoder is compiled or linked
 # (for a smaller WebAssembly build: `default-features = false`).
 encoder = []
+# `gpu`: record a stream's reconstruction (prediction, residuals, filters) as
+# commands and run them as kernels on a device (`src/gpu`), an NVIDIA card's
+# CUDA cores in rivet. The syntax is still decoded here, on the CPU.
+gpu = []
 
 # The encoder's examples and the tests that encode their streams.
 [[example]]

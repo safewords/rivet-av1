@@ -586,6 +586,8 @@ impl Job {
                 saved_order_hints: [0; 8],
                 syntax: OnceLock::new(),
                 frame: OnceLock::new(),
+                #[cfg(feature = "gpu")]
+                device: Default::default(),
                 pool: None,
             }),
             samples,
@@ -1676,6 +1678,10 @@ impl FrameCtx {
             tiles_ok: true,
             sbs_done: Vec::new(),
             filtered: None,
+            #[cfg(feature = "gpu")]
+            on_device: false,
+            #[cfg(feature = "gpu")]
+            lowered: Vec::new(),
             pool: self.pool.clone(),
         }
     }

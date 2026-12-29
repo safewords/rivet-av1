@@ -1332,6 +1332,15 @@ impl TileDecoder<'_, '_> {
         }
     }
 
+    /// `Dequant` from `Quant`, for the block whose `eob` was just read: the
+    /// rows and columns it reaches.
+    #[cfg(feature = "gpu")]
+    pub(crate) fn dequantise(&mut self, plane: usize, tx_sz: usize, eob: usize) -> (usize, usize) {
+        let scan = &scan_for(tx_sz, self.plane_tx_type)[..eob];
+        self.dequantiser(plane, tx_sz)
+            .scan(&self.quant, scan, &mut self.dequant)
+    }
+
     /// The reconstruct process (7.12.3) for a decoder (and the encoder),
     /// which knows `eob`: what [`Self::reconstruct`] (the reference) does, without the work for coefficients known to be zero. Only the
     /// first `eob` positions of the scan can hold one, so only they are
@@ -1349,6 +1358,12 @@ impl TileDecoder<'_, '_> {
         eob: usize,
         dequantised: Option<(usize, usize)>,
     ) {
+        #[cfg(feature = "gpu")]
+        if let Some(mut l) = self.lowered.take() {
+            self.lower_residual(&mut l, plane, [x, y], tx_sz, eob, dequantised);
+            self.lowered = Some(l);
+            return;
+        }
         let bd = self.f.bit_depth;
         if self.b.lossless || bd > 10 {
             // The Walsh-Hadamard transform, and the depth whose

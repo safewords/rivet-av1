@@ -136,6 +136,68 @@ pub(crate) fn loop_filter_rows(f: &mut FrameCtx, levels: &LfLevels, r0: usize, r
     }
 }
 
+/// Every edge the loop filter filters, for a device: the vertical ones of
+/// all the planes, then the horizontal ones, and how many of each.
+#[cfg(feature = "gpu")]
+pub(crate) fn edges(f: &FrameCtx) -> (Vec<crate::gpu::kernels::Edge>, [u32; 2]) {
+    let levels = LfLevels::new(&f.hdr);
+    let mut out = Vec::new();
+    let mut counts = [0; 2];
+    let rows = f
+        .mi_rows
+        .min((f.hdr.frame_height as usize).div_ceil(MI_SIZE));
+    let cols = f
+        .mi_cols
+        .min((f.hdr.frame_width as usize).div_ceil(MI_SIZE));
+    for pass in 0..2 {
+        let before = out.len();
+        for plane in 0..f.num_planes {
+            if plane != 0 && f.hdr.loop_filter_level[1 + plane] == 0 {
+                continue;
+            }
+            let (sx, sy) = f.plane_ss(plane);
+            let tx_units = &levels.tx_units[pass];
+            for pr in pass..(rows + sy) >> sy {
+                let n = (cols + sx) >> sx;
+                let sizes = &f.lf_tx_sizes[plane][pr * f.ms..pr * f.ms + n];
+                for (pc, &tx_sz) in sizes.iter().enumerate().skip(1 - pass) {
+                    let at = if pass == 0 { pc } else { pr };
+                    if at & tx_units[(tx_sz & 31) as usize] as usize != 0 {
+                        continue;
+                    }
+                    let e = edge_unit(f, &levels, plane, pass, pr, pc);
+                    if e != NO_EDGE {
+                        out.push(crate::gpu::kernels::Edge {
+                            x4: pc as u16,
+                            y4: pr as u16,
+                            plane: plane as u8,
+                            pass: pass as u8,
+                            size: e.size,
+                            level: e.lvl,
+                        });
+                    }
+                }
+            }
+        }
+        counts[pass] = (out.len() - before) as u32;
+    }
+    (out, counts)
+}
+
+/// `cdef_idx` of every 8x8 luma block, for a device: 255 for a block that
+/// is not filtered.
+#[cfg(feature = "gpu")]
+pub(crate) fn cdef_indices(f: &FrameCtx, out: &mut Vec<u8>) {
+    for r in (0..f.mi_rows).step_by(2) {
+        for c in (0..f.mi_cols).step_by(2) {
+            let idx = f.cdef_idx[(r >> 4) * f.cdef_stride + (c >> 4)];
+            let sk = |rr: usize, cc: usize| f.mi[rr * f.ms + cc].skip;
+            let skip = sk(r, c) && sk(r + 1, c) && sk(r, c + 1) && sk(r + 1, c + 1);
+            out.push(if idx < 0 || skip { 255 } else { idx as u8 });
+        }
+    }
+}
+
 /// The filter levels of a frame (7.14.4) for a block with no `delta_lf`:
 /// they depend on the block's segment, its first reference frame and
 /// whether its mode is one of the `mode_deltas` kind, so there are 144 of
@@ -1061,6 +1123,20 @@ pub(crate) fn cdef_filter_block(
 // Super-resolution (7.16)
 // ---------------------------------------------------------------------------
 
+/// `stepX` and `initialSubpelX` of a plane (7.16).
+pub(crate) fn upscale_steps(f: &FrameCtx, plane: usize) -> (i64, i64) {
+    let sub_x = f.plane_ss(plane).0 as u32;
+    let downscaled_w = round2(f.hdr.frame_width as i32, sub_x) as i64;
+    let upscaled_w = round2(f.hdr.upscaled_width as i32, sub_x) as i64;
+    let step_x = ((downscaled_w << SUPERRES_SCALE_BITS) + upscaled_w / 2) / upscaled_w;
+    let err = upscaled_w * step_x - (downscaled_w << SUPERRES_SCALE_BITS);
+    let initial = (-((upscaled_w - downscaled_w) << (SUPERRES_SCALE_BITS - 1)) + upscaled_w / 2)
+        / upscaled_w
+        + (1 << (SUPERRES_EXTRA_BITS - 1))
+        - err / 2;
+    (step_x, initial & SUPERRES_SCALE_MASK)
+}
+
 /// The upscaling process (7.16). Returns `None` without super-resolution
 /// (the input is the output).
 pub(crate) fn upscale(f: &FrameCtx, input: &FrameBuf) -> Option<FrameBuf> {
@@ -1071,17 +1147,9 @@ pub(crate) fn upscale(f: &FrameCtx, input: &FrameBuf) -> Option<FrameBuf> {
     let mut out = FrameBuf::default();
     for plane in 0..f.num_planes {
         let (sub_x, sub_y) = f.plane_ss(plane);
-        let downscaled_w = round2(f.hdr.frame_width as i32, sub_x as u32) as i64;
         let upscaled_w = round2(f.hdr.upscaled_width as i32, sub_x as u32) as i64;
         let plane_h = round2(f.hdr.frame_height as i32, sub_y as u32) as usize;
-        let step_x = ((downscaled_w << SUPERRES_SCALE_BITS) + upscaled_w / 2) / upscaled_w;
-        let err = upscaled_w * step_x - (downscaled_w << SUPERRES_SCALE_BITS);
-        let mut initial_subpel_x = (-((upscaled_w - downscaled_w) << (SUPERRES_SCALE_BITS - 1))
-            + upscaled_w / 2)
-            / upscaled_w
-            + (1 << (SUPERRES_EXTRA_BITS - 1))
-            - err / 2;
-        initial_subpel_x &= SUPERRES_SCALE_MASK;
+        let (step_x, initial_subpel_x) = upscale_steps(f, plane);
         let mi_w = (f.mi_cols >> sub_x) as i64;
         let max_x = mi_w * MI_SIZE as i64 - 1;
         let src = &input.planes[plane];
@@ -1583,22 +1651,22 @@ fn wiener_coefficient(coeff: &[i32; 3]) -> [i32; 7] {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::sync::Arc;
 
     /// xorshift: `rnd(n)` is below `n`.
-    struct Rng(u64);
+    pub(crate) struct Rng(pub(crate) u64);
 
     impl Rng {
-        fn rnd(&mut self, n: u64) -> u64 {
+        pub(crate) fn rnd(&mut self, n: u64) -> u64 {
             self.0 ^= self.0 << 13;
             self.0 ^= self.0 >> 7;
             self.0 ^= self.0 << 17;
             self.0 % n
         }
 
-        fn signed(&mut self, n: i64) -> i32 {
+        pub(crate) fn signed(&mut self, n: i64) -> i32 {
             (self.rnd(2 * n as u64 + 1) as i64 - n) as i32
         }
     }
@@ -1607,7 +1675,7 @@ mod tests {
     /// areas, steps and noise, tiled with random blocks and transform sizes
     /// (and, with `scramble`, units whose mode info and transform size
     /// belong to no tiling), under a random loop filter header.
-    fn random_frame(
+    pub(crate) fn random_frame(
         r: &mut Rng,
         (w, h): (usize, usize),
         (ssx, ssy): (usize, usize),
@@ -1788,6 +1856,10 @@ mod tests {
             sbs_done: Vec::new(),
             filtered: None,
             pool: Default::default(),
+            #[cfg(feature = "gpu")]
+            on_device: false,
+            #[cfg(feature = "gpu")]
+            lowered: Vec::new(),
         }
     }
 

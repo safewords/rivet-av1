@@ -148,6 +148,14 @@ spatial-layer ones (`av1-1-b8-22-svc-L2T1`, `L2T2`), which declare level
 conformance stream passes, and each of Argon's error streams for these
 rules gives the error that names its rule (below).
 
+### On a GPU
+
+With the `gpu` feature, `Decoder::set_device` moves prediction, transforms
+and the in-loop filters to a GPU's compute cores, for cards with no AV1
+decoder of their own; the CPU decodes the syntax. The frames are the same,
+sample for sample, on the three NVIDIA cards it has run on. [docs/gpu.md](docs/gpu.md) has the design, what is
+refused and the tests.
+
 ### Speed
 
 `Decoder::set_threads(n)` decodes on up to `n` threads, and the frames

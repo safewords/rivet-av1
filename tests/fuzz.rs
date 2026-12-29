@@ -30,6 +30,10 @@ fn decoder() -> av1::Decoder {
     {
         d.set_threads(n);
     }
+    // `AV1_GPU=1`: the kernels a GPU runs, on the CPU.
+    if std::env::var("AV1_GPU").is_ok_and(|v| v != "0") {
+        common::on_a_device(&mut d);
+    }
     d
 }
 

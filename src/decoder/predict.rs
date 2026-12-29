@@ -145,6 +145,24 @@ impl TileDecoder<'_, '_> {
         log2w: usize,
         log2h: usize,
     ) {
+        #[cfg(feature = "gpu")]
+        if let Some(mut l) = self.lowered.take() {
+            self.lower_intra(
+                &mut l,
+                plane,
+                x,
+                y,
+                have_left,
+                have_above,
+                have_above_right,
+                have_below_left,
+                mode,
+                log2w,
+                log2h,
+            );
+            self.lowered = Some(l);
+            return;
+        }
         let w = 1usize << log2w;
         let h = 1usize << log2h;
         let bd = self.f.bit_depth;
@@ -482,7 +500,7 @@ impl TileDecoder<'_, '_> {
     }
 
     /// The intra filter type process (7.11.2.8).
-    fn get_filter_type(&self, plane: usize) -> bool {
+    pub(crate) fn get_filter_type(&self, plane: usize) -> bool {
         let mut above_smooth = false;
         let mut left_smooth = false;
         let (avail_u, avail_l) = if plane == 0 {
@@ -543,6 +561,12 @@ impl TileDecoder<'_, '_> {
         y: usize,
         tx_sz: usize,
     ) {
+        #[cfg(feature = "gpu")]
+        if let Some(mut l) = self.lowered.take() {
+            self.lower_palette(&mut l, plane, [start_x, start_y], [x, y], tx_sz);
+            self.lowered = Some(l);
+            return;
+        }
         let w = TX_WIDTH[tx_sz];
         let h = TX_HEIGHT[tx_sz];
         let palette = match plane {
@@ -572,6 +596,11 @@ impl TileDecoder<'_, '_> {
         start_y: usize,
         tx_sz: usize,
     ) {
+        #[cfg(feature = "gpu")]
+        if self.lowered.is_some() {
+            // Part of the command its DC prediction became.
+            return;
+        }
         let w = TX_WIDTH[tx_sz];
         let h = TX_HEIGHT[tx_sz];
         let sub_x = self.f.ssx;
@@ -641,6 +670,12 @@ impl TileDecoder<'_, '_> {
                 let (valid, ..) = setup_shear(&self.b.local_warp_params);
                 self.b.local_valid = valid;
             }
+        }
+        #[cfg(feature = "gpu")]
+        if let Some(mut l) = self.lowered.take() {
+            self.lower_inter(&mut l, plane, x, y, w, h, cand_row, cand_col);
+            self.lowered = Some(l);
+            return;
         }
         // Two unscaled references averaged: the commonest compound block
         // has its own path, on 16-bit predictions. (x86-64 keeps the
@@ -1091,7 +1126,7 @@ impl TileDecoder<'_, '_> {
     }
 
     /// The distance weights process (7.11.3.15).
-    fn distance_weights(&self, cand_row: usize, cand_col: usize) -> (i32, i32) {
+    pub(crate) fn distance_weights(&self, cand_row: usize, cand_col: usize) -> (i32, i32) {
         let m = self.mi(cand_row, cand_col);
         let mut dist = [0i32; 2];
         for (ref_list, d) in dist.iter_mut().enumerate() {
@@ -1493,7 +1528,7 @@ impl crate::decoder::FrameCtx {
 /// The rows of `Subpel_Filters` a block's two filters come from,
 /// `[vertical, horizontal]`: `interp_filter`, with the 4-tap sets for a
 /// dimension of 4 or less (7.11.3.4).
-fn filter_kinds(interp_filter: [u8; 2], w: usize, h: usize) -> [usize; 2] {
+pub(crate) fn filter_kinds(interp_filter: [u8; 2], w: usize, h: usize) -> [usize; 2] {
     let kind = |filter: u8, size: usize| {
         let filter = filter as usize;
         if size > 4 {
@@ -1981,7 +2016,7 @@ fn sm_weights(log2: usize) -> &'static [i32] {
 
 /// The intra edge filter strength selection process (7.11.2.9).
 #[allow(clippy::if_same_then_else)]
-fn intra_edge_filter_strength(w: i32, h: i32, filter_type: bool, delta: i32) -> usize {
+pub(crate) fn intra_edge_filter_strength(w: i32, h: i32, filter_type: bool, delta: i32) -> usize {
     let d = delta.abs();
     let blk_wh = w + h;
     let mut strength = 0;
@@ -2044,7 +2079,7 @@ fn intra_edge_filter_strength(w: i32, h: i32, filter_type: bool, delta: i32) -> 
 }
 
 /// The intra edge upsample selection process (7.11.2.10).
-fn intra_edge_upsample(w: i32, h: i32, filter_type: bool, delta: i32) -> bool {
+pub(crate) fn intra_edge_upsample(w: i32, h: i32, filter_type: bool, delta: i32) -> bool {
     let d = delta.abs();
     let blk_wh = w + h;
     if d <= 0 || d >= 40 {
