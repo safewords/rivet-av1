@@ -71,6 +71,9 @@ pub(crate) struct EncCtx {
     pub(crate) tx_states: [TxState; 2],
     /// Inter predictions kept (see [`PredCache`]).
     pub(crate) pred: PredCache,
+    /// What a device decided, where the walk writes that.
+    #[cfg(feature = "gpu")]
+    pub(crate) device: Option<std::sync::Arc<crate::encoder::device::Written>>,
 }
 
 /// Inter predictions the search made, kept for when it makes them again:
@@ -431,6 +434,10 @@ impl TileDecoder<'_, '_> {
         has_rows: bool,
         has_cols: bool,
     ) -> Result<usize> {
+        #[cfg(feature = "gpu")]
+        if let Some(p) = self.device_partition(r, c, b_size) {
+            return Ok(p);
+        }
         if self.enc().tools.rdo {
             return self.enc_partition_rd(r, c, b_size, has_rows, has_cols);
         }
@@ -486,6 +493,10 @@ impl TileDecoder<'_, '_> {
         // The block's `Lossless` (its segment's; the encoder codes no
         // segmentation), which mode info would only set after the decision.
         self.b.lossless = self.f.hdr.lossless_array[0];
+        #[cfg(feature = "gpu")]
+        if self.device_decide_block() {
+            return Ok(false);
+        }
         if self.enc().tools.rdo {
             return self.enc_decide_block_rd();
         }
@@ -2335,6 +2346,10 @@ impl TileDecoder<'_, '_> {
         start_y: usize,
         tx_sz: usize,
     ) -> usize {
+        #[cfg(feature = "gpu")]
+        if let Some(eob) = self.device_coeffs(plane, tx_sz) {
+            return eob;
+        }
         if plane == 0
             && let Some(t) = self.rdo().forced_tx_type.take()
         {

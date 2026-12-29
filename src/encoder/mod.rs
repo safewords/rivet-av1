@@ -16,6 +16,8 @@
 
 mod aq;
 pub(crate) mod cdef;
+#[cfg(feature = "gpu")]
+pub(crate) mod device;
 pub(crate) mod fwd;
 mod gm;
 mod gop;
@@ -56,6 +58,9 @@ const HYSTERESIS: f64 = 0.1;
 
 /// The default [`Config::speed`].
 pub const DEFAULT_SPEED: u32 = 4;
+
+/// The `seq_level_idx` that names no limits (A.3).
+const MAX_PARAMETERS: u32 = 31;
 
 /// The default [`Config::altref`]: groups of 16 frames (−1 % BD-rate
 /// against groups of 8, and against 32, on the test clips).
@@ -149,6 +154,11 @@ pub struct Config {
     /// holds. Off by default; about 17 bits a frame header, 15 more for
     /// each reference of an inter frame.
     pub frame_ids: bool,
+    /// `seq_level_idx[ 0 ]`, written as it is, in the Main tier: what a
+    /// decoder must be able to do. 31 by default, "maximum parameters", which
+    /// promises nothing; [`Config::lowest_level`] has the level for a frame
+    /// rate, which the encoder does not know.
+    pub level: u32,
 }
 
 /// The encoder's coding tools, each switchable (for measurement, or to
@@ -712,7 +722,18 @@ impl Config {
             chroma: ChromaFormat::Yuv420,
             film_grain: false,
             frame_ids: false,
+            level: MAX_PARAMETERS,
         }
+    }
+
+    /// The lowest level (`seq_level_idx`) whose limits (A.3) hold these
+    /// settings at `fps` frames a second: the frame's size, the rates of
+    /// samples and of frames, the tiles, and the bits, if there is a target
+    /// for them (without one, how many bits a stream takes is not known when
+    /// its header is written). 31 when no level does.
+    pub fn lowest_level(&self, fps: f64) -> u32 {
+        let bits = self.target_bits_per_frame.map_or(0.0, |b| b as f64 * fps);
+        crate::decoder::lowest_level(self.width, self.height, fps, self.tile_cols_log2, bits)
     }
 
     /// The chroma format coded: [`Config::chroma`], or monochrome.
@@ -797,6 +818,12 @@ pub struct Encoder {
     /// Rate control's lookahead: the half-size luma of the next group's
     /// anchor (the last group's alt-ref frame).
     anchor_plane: Option<lookahead::Plane>,
+    /// The bits planned for the frames queued and not written yet (on a
+    /// device; 0 without).
+    in_flight: f64,
+    /// The device the work on samples runs on, if there is one.
+    #[cfg(feature = "gpu")]
+    device: Option<Box<device::OnDevice>>,
 }
 
 /// The slot the golden frame (the key frame, or a periodic boosted frame)
@@ -827,6 +854,9 @@ struct GroupPlan {
     spent: f64,
     /// The clip's last frames: no group after it repays what it overspends.
     last: bool,
+    /// The quantiser the plan does not go under: 0, but for frames coded
+    /// on a device.
+    floor: u32,
 }
 
 impl GroupPlan {
@@ -891,6 +921,9 @@ struct FrameParams {
     /// they are coded against (`PrevGmParams`).
     gm: [(u32, [i32; 6]); 8],
     prev_gm: [[i32; 6]; 8],
+    /// What a device decided about the frame, to be written.
+    #[cfg(feature = "gpu")]
+    device: Option<Arc<device::Written>>,
 }
 
 impl FrameParams {
@@ -929,6 +962,19 @@ enum Role {
     },
 }
 
+/// A frame's tiles as `tile_info()` codes them, in log2s: the columns, and
+/// the rows, which are as few as may be.
+struct TileSplit {
+    min_cols: u32,
+    max_cols: u32,
+    cols_log2: u32,
+    min_rows: u32,
+    max_rows: u32,
+}
+
+/// How many rules [`Encoder::plan_again`] has.
+const REDO_RULES: u32 = 4;
+
 /// What a second coding pass replays.
 struct Replay {
     /// The first pass's decision log, per tile.
@@ -945,6 +991,60 @@ struct Coded {
     header: Vec<u8>,
     tiles: Vec<Vec<u8>>,
     logs: Vec<Vec<rdo::Decision>>,
+}
+
+/// One tile: the bytes, the decision log, the CDFs if it is the tile the
+/// frame keeps them from.
+type TileOut = (
+    Vec<u8>,
+    Vec<rdo::Decision>,
+    Option<Box<crate::cdf::CdfContext>>,
+);
+
+/// Codes tile `t` of a frame with the choices of `enc`.
+fn code_tile(
+    f: &mut crate::decoder::FrameCtx,
+    enc: Box<tile::EncCtx>,
+    t: usize,
+) -> Result<TileOut> {
+    let ti = &f.hdr.tile_info;
+    let (row, col) = (t / ti.cols, t % ti.cols);
+    let mut td = TileDecoder::new_encoder(f, enc, row, col);
+    #[cfg(feature = "gpu")]
+    td.write_only();
+    td.decode_tile()?;
+    let keeps = t == td.f.hdr.tile_info.context_update_tile_id;
+    let saved = (!td.f.hdr.disable_frame_end_update_cdf && keeps).then(|| td.cdf.clone());
+    let log = std::mem::take(&mut td.enc.as_mut().expect("encode mode").rdo.log);
+    let crate::symbol::Coder::Enc(e) = td.sd else {
+        unreachable!("encode mode")
+    };
+    Ok((e.finish(), log, saved))
+}
+
+/// A frame's planes one after the other: its data, as it is or put in
+/// order.
+#[cfg(feature = "gpu")]
+fn packed(frame: &Frame) -> std::borrow::Cow<'_, [u8]> {
+    let mut at = 0;
+    let in_order = (0..frame.planes.len()).all(|p| {
+        let here = frame.planes[p].offset == at;
+        at += frame.plane(p).len();
+        here
+    });
+    if in_order {
+        frame.data[..at].into()
+    } else {
+        let planes = (0..frame.planes.len()).map(|p| frame.plane(p));
+        planes.collect::<Vec<_>>().concat().into()
+    }
+}
+
+/// The cost of a frame predicted from another, by its intra cost: over
+/// every `step`th row of blocks.
+fn ratio(cur: &lookahead::Plane, from: &lookahead::Plane, step: usize) -> f64 {
+    let (intra, inter) = lookahead::costs_by(cur, &[from], step);
+    inter / intra.max(1e-9)
 }
 
 impl Encoder {
@@ -966,7 +1066,7 @@ impl Encoder {
             frame_presentation_time_length_minus_1: 0,
             operating_points_cnt_minus_1: 0,
             operating_point_idc: vec![0],
-            seq_level_idx: vec![31],
+            seq_level_idx: vec![cfg.level],
             seq_tier: vec![0],
             decoder_model_present_for_this_op: vec![false],
             num_units_in_display_tick: 0,
@@ -1072,6 +1172,9 @@ impl Encoder {
             next_grain: Default::default(),
             grain_prev: None,
             anchor_plane: None,
+            in_flight: 0.0,
+            #[cfg(feature = "gpu")]
+            device: None,
         }
     }
 
@@ -1116,9 +1219,47 @@ impl Encoder {
     /// delimiter, sequence header and metadata on key frames, the frame
     /// OBUs): this frame's, or with alt-ref groups ([`Config::altref`]) an
     /// earlier frame's in order, or an empty vector while the encoder
-    /// holds the frames of a group. [`Encoder::reconstruction`] and
+    /// holds the frames of a group (and, on a device, codes them, one with
+    /// each frame that comes: a unit comes out up to a group and a few
+    /// frames later than in software). [`Encoder::reconstruction`] and
     /// [`Encoder::last_was_keyframe`] are of the frame the unit shows.
     pub fn encode(&mut self, frame: &Frame) -> Result<Vec<u8>> {
+        self.check(frame)?;
+        #[cfg(feature = "gpu")]
+        if self.streams() {
+            return self.stream(&packed(frame));
+        }
+        self.encode_checked(frame.clone())
+    }
+
+    /// [`Self::encode`] of the samples of a frame as the configuration has
+    /// them, packed as [`Frame::data`]. An encoder on a device does not
+    /// copy them first.
+    pub fn encode_samples(&mut self, data: &[u8]) -> Result<Vec<u8>> {
+        let cfg = &self.cfg;
+        let (chroma, depth) = (cfg.chroma_format(), cfg.bit_depth);
+        let (w, h) = (cfg.width as usize, cfg.height as usize);
+        let (sx, sy) = chroma.shifts();
+        let more = 2 * w.div_ceil(1 << sx) * h.div_ceil(1 << sy);
+        let samples = w * h + if chroma.num_planes() > 1 { more } else { 0 };
+        if data.len() != samples * if depth > 8 { 2 } else { 1 } {
+            return Err(Error::invalid(format!(
+                "{} bytes are not a frame of the configuration",
+                data.len()
+            )));
+        }
+        #[cfg(feature = "gpu")]
+        if self.streams() {
+            self.check_config()?;
+            return self.stream(data);
+        }
+        let mut frame = Frame::new(cfg.width, cfg.height, depth, chroma);
+        frame.data.copy_from_slice(data);
+        self.check(&frame)?;
+        self.encode_checked(frame)
+    }
+
+    fn check(&self, frame: &Frame) -> Result<()> {
         let cfg = &self.cfg;
         if frame.width != cfg.width || frame.height != cfg.height {
             return Err(Error::invalid("frame size differs from the configuration"));
@@ -1130,26 +1271,47 @@ impl Encoder {
                 cfg.bit_depth
             )));
         }
+        self.check_config()
+    }
+
+    fn check_config(&self) -> Result<()> {
+        #[cfg(feature = "gpu")]
+        self.check_device()?;
+        let cfg = &self.cfg;
         if ![8, 10, 12].contains(&cfg.bit_depth) {
             return Err(Error::invalid("bit depth must be 8, 10 or 12"));
         }
-        check_color(&cfg.color, cfg.chroma_format())?;
+        check_color(&cfg.color, cfg.chroma_format())
+    }
+
+    /// Counts a frame taken: whether it is a key frame.
+    fn receive(&mut self) -> bool {
         let key = self.next_is_keyframe();
         self.force_key = false;
         self.received += 1;
         self.received_since_key = if key { 1 } else { self.received_since_key + 1 };
+        key
+    }
+
+    fn encode_checked(&mut self, frame: Frame) -> Result<Vec<u8>> {
+        let key = self.receive();
         // Film grain: the frame is coded denoised, its grain signalled
         // (measured here, in display order, against the frame before).
         let (frame, grain) = if self.cfg.film_grain {
             let seed = (self.received.wrapping_mul(7919).wrapping_add(4321) as u16) | 1;
             let prev = self.grain_prev.replace(frame.clone());
-            grain::estimate(frame, prev.as_ref(), seed, self.cfg.color.full_range)
+            grain::estimate(&frame, prev.as_ref(), seed, self.cfg.color.full_range)
         } else {
-            (frame.clone(), FilmGrainParams::default())
+            (frame, FilmGrainParams::default())
         };
         if !self.altref_groups() {
             self.next_grain = grain;
-            let (obus, recon) = self.code_one(&frame, if key { Role::Key } else { Role::Inter })?;
+            let role = if key { Role::Key } else { Role::Inter };
+            #[cfg(feature = "gpu")]
+            if self.device.is_some() {
+                return self.encode_one_on_device(&frame, role);
+            }
+            let (obus, recon) = self.code_one(&frame, role)?;
             let tu = self.temporal_unit(key, &[], &obus);
             self.recon = recon;
             self.last_key = key;
@@ -1164,6 +1326,14 @@ impl Encoder {
     /// groups), one a call, in order; `None` once there are none. The
     /// encoder can take more frames afterwards.
     pub fn flush(&mut self) -> Result<Option<Vec<u8>>> {
+        #[cfg(feature = "gpu")]
+        {
+            self.check_device()?;
+            if self.streams() {
+                self.finish_stream()?;
+                return Ok(self.pop_ready());
+            }
+        }
         self.pump(true)?;
         Ok(self.pop_ready())
     }
@@ -1223,7 +1393,22 @@ impl Encoder {
                 }
                 let (frame, _, grain) = self.queue.pop_front().expect("a frame");
                 self.next_grain = grain;
-                let (obus, recon) = self.code_one(&frame, Role::Key)?;
+                #[cfg(feature = "gpu")]
+                let on_device = self.device.is_some();
+                #[cfg(not(feature = "gpu"))]
+                let on_device = false;
+                let mut coded = None;
+                if on_device {
+                    #[cfg(feature = "gpu")]
+                    {
+                        self.queue_picture(&frame, Role::Key)?;
+                        if self.rc.is_some() {
+                            self.write_all()?;
+                        }
+                    }
+                } else {
+                    coded = Some(self.code_one(&frame, Role::Key)?);
+                }
                 let anchor_q = self.rc.as_ref().and_then(|rc| rc.anchor_q());
                 if let Some(plan) = self.group_plan.as_mut()
                     && let Some((_, coded)) = plan.key.as_mut()
@@ -1232,8 +1417,10 @@ impl Encoder {
                     plan.anchor_q = anchor_q;
                     self.replan_group();
                 }
-                let tu = self.temporal_unit(true, &[], &obus);
-                self.ready.push_back((tu, recon, true));
+                if let Some((obus, recon)) = coded {
+                    let tu = self.temporal_unit(true, &[], &obus);
+                    self.ready.push_back((tu, recon, true));
+                }
                 if g > 0 {
                     self.code_group(g, false)?;
                 }
@@ -1256,6 +1443,8 @@ impl Encoder {
             let last = all && g == self.queue.len();
             self.code_group(g, last)?;
         }
+        #[cfg(feature = "gpu")]
+        self.write_all()?;
         Ok(())
     }
 
@@ -1279,15 +1468,7 @@ impl Encoder {
                 g
             };
         }
-        let planes: Vec<_> = (0..pairs + 2)
-            .map(|k| lookahead::Plane::new(&self.queue[start + 2 * k].0))
-            .collect();
-        let mut r: Vec<f64> = (0..pairs)
-            .map(|k| {
-                let (intra, inter) = lookahead::costs(&planes[k + 2], &[&planes[k]]);
-                inter / intra.max(1e-9)
-            })
-            .collect();
+        let mut r = self.ratios(start, pairs);
         r.sort_by(f64::total_cmp);
         let n = (2 * pairs).div_ceil(3);
         let threshold = LOW_CORRELATION - if self.short_groups { HYSTERESIS } else { 0.0 };
@@ -1295,22 +1476,35 @@ impl Encoder {
         if self.short_groups { SHORT_GROUP } else { g }
     }
 
+    /// For [`Self::follow_content`]: the cost of each of `pairs` even
+    /// frames, from the fourth after `start` on, predicted from the one
+    /// four before it, by its intra cost.
+    fn ratios(&self, start: usize, pairs: usize) -> Vec<f64> {
+        #[cfg(feature = "gpu")]
+        if self.streams() {
+            return self.stream_ratios(pairs);
+        }
+        let planes: Vec<_> = (0..pairs + 2)
+            .map(|k| lookahead::Plane::new(&self.queue[start + 2 * k].0))
+            .collect();
+        (0..pairs)
+            .map(|k| ratio(&planes[k + 2], &planes[k], 1))
+            .collect()
+    }
+
     /// Codes the next `g` frames held as a group (see `gop`): its temporal
     /// units, one a frame, made ready; `last` the clip's last frames.
     fn code_group(&mut self, g: usize, last: bool) -> Result<()> {
-        let steps = gop::plan(g as u32);
-        let top = steps
-            .iter()
-            .map(|s| match *s {
-                gop::Step::Code { layer, .. } => layer,
-                gop::Step::Show { .. } => 0,
-            })
-            .max()
-            .unwrap_or(0);
-        let base = self.shown;
         if self.rc.is_some() && self.group_plan.is_none() {
             self.plan_group(g, false, last);
         }
+        #[cfg(feature = "gpu")]
+        if self.device.is_some() {
+            return self.code_group_on_device(g);
+        }
+        let steps = gop::plan(g as u32);
+        let top = gop::top(&steps);
+        let base = self.shown;
         // Frames not shown go out in the temporal unit of the next one shown.
         let mut hidden = Vec::new();
         for step in steps {
@@ -1411,11 +1605,27 @@ impl Encoder {
             budget: rc.group_budget(g + off),
             spent: rc.spent(),
             last,
+            floor: 0,
             frames: group,
         });
-        self.replan_group();
+        self.replan_group_freely();
         let q = self.group_plan.as_ref().expect("a group plan").q;
         self.rc.as_mut().expect("rate control").start_group(q);
+    }
+
+    /// The group's quantiser planned as if for the first time.
+    fn replan_group_freely(&mut self) {
+        if let Some(plan) = &mut self.group_plan {
+            plan.floor = 0;
+        }
+        self.replan_group();
+        #[cfg(feature = "gpu")]
+        if let (Some(plan), Some(_)) = (&mut self.group_plan, &self.device) {
+            // Frames queued before what others cost is known are not coded
+            // again when they turn out to refine the noise the ones before
+            // them left out, so the plan does not go where they do.
+            plan.floor = plan.q.saturating_sub(3 * rc::MAX_FALL);
+        }
     }
 
     /// The group's quantiser planned (again) from rate control's models.
@@ -1445,7 +1655,7 @@ impl Encoder {
             return;
         }
         let key = plan.key.filter(|k| !k.1).map(|k| k.0);
-        let budget = plan.budget - (rc.spent() - plan.spent);
+        let budget = plan.budget - (rc.spent() - plan.spent) - self.in_flight;
         // (A group planned with its key frame, or planned again once a
         // frame of it is coded, falls as far as it needs to: what it
         // overspends, the frames after it repay.)
@@ -1466,7 +1676,8 @@ impl Encoder {
             )
         } else {
             q
-        };
+        }
+        .max(plan.floor);
     }
 
     /// A temporal unit: the delimiter, on key frames the sequence header and
@@ -1491,10 +1702,27 @@ impl Encoder {
     /// The frame header OBU that shows the hidden frame of display index
     /// `hint` (`show_existing_frame`), and the frame shown.
     fn show_existing(&mut self, hint: u64) -> Result<(Vec<u8>, Option<Frame>)> {
+        let slot = self.existing(hint);
+        self.write_existing(slot)
+    }
+
+    /// The slot of the hidden frame of display index `hint`, which is shown
+    /// next.
+    fn existing(&mut self, hint: u64) -> usize {
         let slot = (0..NUM_REF_FRAMES)
             .find(|&s| self.slot_frame[s] == hint)
             .expect("the hidden frame to show is held");
         self.pending.retain(|&h| h != hint);
+        if self.slot_layer[slot] == 0 {
+            self.anchor = hint;
+        }
+        self.shown += 1;
+        self.since_key += 1;
+        slot
+    }
+
+    /// The frame header OBU that shows the frame in `slot`, and the frame.
+    fn write_existing(&mut self, slot: usize) -> Result<(Vec<u8>, Option<Frame>)> {
         let mut w = BitWriter::new();
         w.flag(true); // show_existing_frame
         w.f(3, slot as u32); // frame_to_show_map_idx
@@ -1514,11 +1742,6 @@ impl Encoder {
         if let Some(r) = recon.as_mut() {
             r.hdr = self.cfg.hdr;
         }
-        if self.slot_layer[slot] == 0 {
-            self.anchor = hint;
-        }
-        self.shown += 1;
-        self.since_key += 1;
         if let Some(rc) = self.rc.as_mut() {
             rc.account_shown(tu.len() as u64 * 8);
         }
@@ -1538,110 +1761,26 @@ impl Encoder {
         }
         let (src, stride) = self.source_planes(frame);
         let src = Arc::new(src);
-        let tools = self.cfg.tools;
-        let golden = role == Role::Inter
-            && tools.multi_ref
-            && self.since_key.is_multiple_of(GOLDEN_INTERVAL);
-        let bit_depth = self.cfg.bit_depth;
-        let groups = self.altref_groups();
-        let frame_q = move |q: u32| frame_qidx(q, role, golden, groups, true, bit_depth);
+        let golden = self.is_golden(role);
         let shown = !matches!(role, Role::Group { show: false, .. });
         // Rate control: the quantiser planned for this frame.
-        let mut planned = None;
-        if let Some(rc) = self.rc.as_mut() {
-            if let (Role::Group { hint, layer, .. }, Some(plan)) = (role, &self.group_plan) {
-                // The group's plan.
-                let c = plan.frame(hint).1;
-                let refs = plan.refs((hint - plan.first) as usize);
-                planned = Some(rc.planned(
-                    rc::Class::Layer(layer),
-                    c,
-                    Some(refs),
-                    plan.q,
-                    frame_q(plan.q),
-                ));
-            } else if let (
-                Role::Key,
-                Some(GroupPlan {
-                    key: Some((c, _)),
-                    q,
-                    ..
-                }),
-            ) = (role, &self.group_plan)
-            {
-                // Planned with its group.
-                planned = Some(rc.planned(rc::Class::Key, *c, None, *q, frame_q(*q)));
-            } else {
-                let class = if key {
-                    rc::Class::Key
-                } else {
-                    rc::Class::Inter
-                };
+        let measured = match self.rc.as_mut() {
+            Some(rc) if self.group_plan.is_none() => {
                 let (w, h) = (self.cfg.width as usize, self.cfg.height as usize);
-                let c = rc.measure(&src[0], stride[0], w, h, shown);
-                planned = Some(rc.plan(class, c, frame_q));
+                Some(rc.measure(&src[0], stride[0], w, h, shown))
             }
-        }
+            _ => None,
+        };
+        let mut planned = self.plan_frame(role, golden, measured);
         let (mut p, mut f, mut obus) =
             self.code_tu(role, &src, &stride, planned.map(|x| x.qidx))?;
-        if let (Some(pl), Some(rc)) = (planned.as_mut(), self.rc.as_mut())
-            && let Role::Group { hint, layer: 0, .. } = role
-            && rc.rescale_layers(pl, obus.len() as u64 * 8)
-        {
-            // The group's first frame (its alt-ref frame) far from the first
-            // guess of the layers' models: the group planned again and the
-            // frame coded again.
-            self.replan_group();
-            let plan = self.group_plan.as_ref().expect("a group plan");
-            let rc = self.rc.as_ref().expect("rate control");
-            let i = (hint - plan.first) as usize;
-            *pl = rc.planned(
-                rc::Class::Layer(0),
-                plan.frames[i].1,
-                Some(plan.refs(i)),
-                plan.q,
-                frame_q(plan.q),
-            );
-            (p, f, obus) = self.code_tu(role, &src, &stride, Some(pl.qidx))?;
-        }
-        if let (Some(pl), Some(rc), Some(plan)) =
-            (planned.as_mut(), self.rc.as_ref(), self.group_plan.as_ref())
-            && let Role::Group { .. } = role
-            && let Some(again) = rc.redo_layer(
-                pl,
-                obus.len() as u64 * 8,
-                plan.budget - (rc.spent() - plan.spent),
-                // (Strict where nothing repays it: see `redo_layer`.)
-                plan.last || plan.key.is_some(),
-            )
-        {
-            // Far beyond its prediction and what the group has left: coded
-            // again, coarser.
-            *pl = again;
-            (p, f, obus) = self.code_tu(role, &src, &stride, Some(pl.qidx))?;
-        }
-        let joint = key && self.group_plan.is_some();
-        if let (Some(pl), Some(rc)) = (planned.as_mut(), self.rc.as_mut())
-            && joint
-            && rc.refit_key(pl, obus.len() as u64 * 8)
-        {
-            // A key frame planned with its group, far from its prediction:
-            // the models refitted, both planned again and the key frame
-            // coded again.
-            self.replan_group();
-            let plan = self.group_plan.as_ref().expect("a group plan");
-            let rc = self.rc.as_ref().expect("rate control");
-            let c = plan.key.expect("a key frame").0;
-            *pl = rc.planned(rc::Class::Key, c, None, plan.q, frame_q(plan.q));
-            (p, f, obus) = self.code_tu(role, &src, &stride, Some(pl.qidx))?;
-        }
-        if let (Some(pl), Some(rc)) = (planned.as_mut(), self.rc.as_mut())
-            && !joint
-            && let Some(again) = rc.redo(pl, obus.len() as u64 * 8, frame_q)
-        {
-            // Far from the plan: planned again and coded again.
-            *pl = again;
-            (p, f, obus) = self.code_tu(role, &src, &stride, Some(pl.qidx))?;
+        for rule in 0..REDO_RULES {
+            if let Some(pl) = planned.as_mut()
+                && let Some(again) = self.plan_again(rule, role, golden, pl, obus.len() as u64 * 8)
+            {
+                *pl = again;
+                (p, f, obus) = self.code_tu(role, &src, &stride, Some(pl.qidx))?;
+            }
         }
         self.dec.shown.clear();
         self.dec.finish_frame(f);
@@ -1650,40 +1789,10 @@ impl Encoder {
             // What a decoder reports after this temporal unit's metadata.
             r.hdr = self.cfg.hdr;
         }
-        // The reference slots now hold this frame.
-        let layer = match role {
-            Role::Group { layer, .. } => layer,
-            Role::Key => 0,
-            Role::Inter => 1,
-        };
-        for i in 0..NUM_REF_FRAMES {
-            if (p.refresh >> i) & 1 != 0 {
-                self.slot_frame[i] = p.order_hint;
-                self.slot_layer[i] = layer;
-            }
-        }
-        if key {
-            self.last_slot = 0;
-            self.last2_slot = 1;
-            self.pending.clear();
-            self.anchor = p.order_hint;
-        } else if let Role::Group { show, .. } = role {
-            if !show {
-                self.pending.push(p.order_hint);
-            }
-        } else if tools.multi_ref {
-            self.last2_slot = self.last_slot;
-            self.last_slot = (p.refresh & !(1 << GOLDEN_SLOT)).trailing_zeros() as usize;
-        }
         if shown {
             self.prev_src = Some(src.clone());
-            self.shown += 1;
-            self.since_key = if key { 1 } else { self.since_key + 1 };
         }
-        self.frame_num += 1;
-        if let (Role::Group { hint, .. }, Some(plan)) = (role, self.group_plan.as_mut()) {
-            plan.coded[(hint - plan.first) as usize] = Some(p.qidx);
-        }
+        self.advance(role, &p);
         if let (Some(pl), Some(rc)) = (planned.as_ref(), self.rc.as_mut()) {
             rc.update(
                 pl,
@@ -1698,6 +1807,152 @@ impl Encoder {
             self.q = rc.base_q as f64;
         }
         Ok((obus, recon))
+    }
+
+    /// The frame's plan made again, when by one of the rules it should be
+    /// coded again: it took `bits`, far from what `pl` had for it. The
+    /// rules ([`REDO_RULES`]) are asked in order, each once.
+    fn plan_again(
+        &mut self,
+        rule: u32,
+        role: Role,
+        golden: bool,
+        pl: &rc::Planned,
+        bits: u64,
+    ) -> Option<rc::Planned> {
+        let bit_depth = self.cfg.bit_depth;
+        let groups = self.altref_groups();
+        let frame_q = move |q: u32| frame_qidx(q, role, golden, groups, true, bit_depth);
+        let joint = role == Role::Key && self.group_plan.is_some();
+        let rc = self.rc.as_mut()?;
+        match (rule, role) {
+            // The group's first frame (its alt-ref frame) far from the first
+            // guess of the layers' models: the group planned again and the
+            // frame coded again.
+            (0, Role::Group { hint, layer: 0, .. }) if rc.rescale_layers(pl, bits) => {
+                self.replan_group_freely();
+                let plan = self.group_plan.as_ref().expect("a group plan");
+                let rc = self.rc.as_ref().expect("rate control");
+                let i = (hint - plan.first) as usize;
+                Some(rc.planned(
+                    rc::Class::Layer(0),
+                    plan.frames[i].1,
+                    Some(plan.refs(i)),
+                    plan.q,
+                    frame_q(plan.q),
+                ))
+            }
+            // Far beyond its prediction and what the group has left: coded
+            // again, coarser.
+            (1, Role::Group { .. }) => {
+                let plan = self.group_plan.as_ref()?;
+                rc.redo_layer(
+                    pl,
+                    bits,
+                    plan.budget - (rc.spent() - plan.spent),
+                    // (Strict where nothing repays it: see `redo_layer`.)
+                    plan.last || plan.key.is_some(),
+                )
+            }
+            // A key frame planned with its group, far from its prediction:
+            // the models refitted, both planned again and the key frame
+            // coded again.
+            (2, Role::Key) if joint && rc.refit_key(pl, bits) => {
+                self.replan_group_freely();
+                let plan = self.group_plan.as_ref().expect("a group plan");
+                let rc = self.rc.as_ref().expect("rate control");
+                let c = plan.key.expect("a key frame").0;
+                Some(rc.planned(rc::Class::Key, c, None, plan.q, frame_q(plan.q)))
+            }
+            // Far from the plan: planned again and coded again.
+            (3, _) if !joint => rc.redo(pl, bits, frame_q),
+            _ => None,
+        }
+    }
+
+    /// The slots and counts after a frame coded as `role` says with `p`.
+    fn advance(&mut self, role: Role, p: &FrameParams) {
+        // The reference slots now hold this frame.
+        let layer = match role {
+            Role::Group { layer, .. } => layer,
+            Role::Key => 0,
+            Role::Inter => 1,
+        };
+        for i in 0..NUM_REF_FRAMES {
+            if (p.refresh >> i) & 1 != 0 {
+                self.slot_frame[i] = p.order_hint;
+                self.slot_layer[i] = layer;
+            }
+        }
+        let key = role == Role::Key;
+        if key {
+            self.last_slot = 0;
+            self.last2_slot = 1;
+            self.pending.clear();
+            self.anchor = p.order_hint;
+        } else if let Role::Group { show, .. } = role {
+            if !show {
+                self.pending.push(p.order_hint);
+            }
+        } else if self.cfg.tools.multi_ref {
+            self.last2_slot = self.last_slot;
+            self.last_slot = (p.refresh & !(1 << GOLDEN_SLOT)).trailing_zeros() as usize;
+        }
+        if !matches!(role, Role::Group { show: false, .. }) {
+            self.shown += 1;
+            self.since_key = if key { 1 } else { self.since_key + 1 };
+        }
+        self.frame_num += 1;
+        if let (Role::Group { hint, .. }, Some(plan)) = (role, self.group_plan.as_mut()) {
+            plan.coded[(hint - plan.first) as usize] = Some(p.qidx);
+        }
+    }
+
+    /// Whether a frame is the golden frame, coded finer.
+    fn is_golden(&self, role: Role) -> bool {
+        role == Role::Inter
+            && self.cfg.tools.multi_ref
+            && self.since_key.is_multiple_of(GOLDEN_INTERVAL)
+    }
+
+    /// Rate control's quantiser for the next frame, coded as `role` says:
+    /// its group's plan's, or by its complexity as `measured`. `None`
+    /// without rate control.
+    fn plan_frame(
+        &self,
+        role: Role,
+        golden: bool,
+        measured: Option<rc::Complexity>,
+    ) -> Option<rc::Planned> {
+        let rc = self.rc.as_ref()?;
+        let bit_depth = self.cfg.bit_depth;
+        let groups = self.altref_groups();
+        let frame_q = move |q: u32| frame_qidx(q, role, golden, groups, true, bit_depth);
+        if let (Role::Group { hint, layer, .. }, Some(plan)) = (role, &self.group_plan) {
+            // The group's plan.
+            let c = plan.frame(hint).1;
+            let refs = plan.refs((hint - plan.first) as usize);
+            let class = rc::Class::Layer(layer);
+            return Some(rc.planned(class, c, Some(refs), plan.q, frame_q(plan.q)));
+        }
+        if let (
+            Role::Key,
+            Some(GroupPlan {
+                key: Some((c, _)),
+                q,
+                ..
+            }),
+        ) = (role, &self.group_plan)
+        {
+            // Planned with its group.
+            return Some(rc.planned(rc::Class::Key, *c, None, *q, frame_q(*q)));
+        }
+        let class = if role == Role::Key {
+            rc::Class::Key
+        } else {
+            rc::Class::Inter
+        };
+        Some(rc.plan(class, measured?, frame_q))
     }
 
     /// Codes one frame (both passes and the filter searches) into its
@@ -1818,24 +2073,8 @@ impl Encoder {
             };
             coded = self.code_frame(&p, &src, &stride, Some(replay))?;
         }
-        let Coded {
-            f, header, tiles, ..
-        } = coded;
-        let mut payload = header;
-        let n = tiles.len();
-        if n > 1 {
-            // tile_start_and_end_present_flag = 0, then byte alignment.
-            payload.push(0);
-        }
-        for (i, t) in tiles.iter().enumerate() {
-            if i + 1 < n {
-                payload.extend_from_slice(&((t.len() - 1) as u32).to_le_bytes());
-            }
-            payload.extend_from_slice(t);
-        }
-        let mut out = Vec::new();
-        write_obu(&mut out, OBU_FRAME, &payload);
-        Ok((p, f, out))
+        let out = frame_obu(&coded.header, &coded.tiles);
+        Ok((p, coded.f, out))
     }
 
     /// Each searched reference's global motion (`FrameParams::gm`),
@@ -1878,9 +2117,7 @@ impl Encoder {
             _ => self.shown,
         };
         // (Rate control plans the frame's offset in.)
-        let golden = role == Role::Inter
-            && tools.multi_ref
-            && self.since_key.is_multiple_of(GOLDEN_INTERVAL);
+        let golden = self.is_golden(role);
         let qidx = if self.lossless() {
             0
         } else {
@@ -2007,6 +2244,8 @@ impl Encoder {
                     .as_ref()
                     .map_or([gm::IDENTITY_PARAMS; 8], |s| s.gm_params)
             },
+            #[cfg(feature = "gpu")]
+            device: None,
         }
     }
 
@@ -2084,28 +2323,9 @@ impl Encoder {
             }
             jobs.push(std::sync::Mutex::new(Some(enc)));
         }
-        // One tile: the bytes, the decision log, the CDFs if it is the tile
-        // the frame keeps them from.
-        type TileOut = (
-            Vec<u8>,
-            Vec<rdo::Decision>,
-            Option<Box<crate::cdf::CdfContext>>,
-        );
-        let code_tile = |f: &mut crate::decoder::FrameCtx, t: usize| -> Result<TileOut> {
+        let code_tile = |f: &mut crate::decoder::FrameCtx, t: usize| {
             let enc = jobs[t].lock().expect("job").take().expect("job");
-            let mut td = TileDecoder::new_encoder(f, enc, t / ti.cols, t % ti.cols);
-            td.decode_tile()?;
-            let saved = if !td.f.hdr.disable_frame_end_update_cdf && t == ti.context_update_tile_id
-            {
-                Some(td.cdf.clone())
-            } else {
-                None
-            };
-            let log = std::mem::take(&mut td.enc.as_mut().expect("encode mode").rdo.log);
-            let crate::symbol::Coder::Enc(e) = td.sd else {
-                unreachable!("encode mode")
-            };
-            Ok((e.finish(), log, saved))
+            code_tile(f, enc, t)
         };
         if replay.is_none() && self.cfg.tools.wavefront {
             // The search alone, in a wavefront per tile; the caller codes
@@ -2207,7 +2427,28 @@ impl Encoder {
             probing: false,
             tx_states: Default::default(),
             pred: Default::default(),
+            #[cfg(feature = "gpu")]
+            device: p.device.clone(),
         })
+    }
+
+    /// The tiles of a frame with `asked` for its columns' log2.
+    fn tile_split(&self, asked: u32) -> TileSplit {
+        let sb_cols = self.cfg.width.div_ceil(64);
+        let sb_rows = self.cfg.height.div_ceil(64);
+        let tl = crate::header::tile_log2;
+        let min_cols = tl(MAX_TILE_WIDTH >> 6, sb_cols);
+        let max_cols = tl(1, sb_cols.min(MAX_TILE_COLS));
+        let max_rows = tl(1, sb_rows.min(MAX_TILE_ROWS));
+        let cols_log2 = asked.clamp(min_cols, max_cols);
+        let min_tiles = min_cols.max(tl(MAX_TILE_AREA >> 12, sb_rows * sb_cols));
+        TileSplit {
+            min_cols,
+            max_cols,
+            cols_log2,
+            min_rows: min_tiles.saturating_sub(cols_log2),
+            max_rows,
+        }
     }
 
     /// `uncompressed_header()` for the encoder's frames, byte aligned.
@@ -2277,15 +2518,13 @@ impl Encoder {
         w.flag(false); // disable_frame_end_update_cdf
         // tile_info(): uniform spacing, the tile columns asked for (at
         // least as many as the frame needs).
-        let mi_cols = 2 * ((self.cfg.width + 7) >> 3);
-        let mi_rows = 2 * ((self.cfg.height + 7) >> 3);
-        let sb_cols = (mi_cols + 15) >> 4;
-        let sb_rows = (mi_rows + 15) >> 4;
-        let tl = crate::header::tile_log2;
-        let min_cols = tl(MAX_TILE_WIDTH >> 6, sb_cols);
-        let max_cols = tl(1, sb_cols.min(MAX_TILE_COLS));
-        let max_rows = tl(1, sb_rows.min(MAX_TILE_ROWS));
-        let cols_log2 = p.tile_cols_log2.clamp(min_cols, max_cols);
+        let TileSplit {
+            min_cols,
+            max_cols,
+            cols_log2,
+            min_rows,
+            max_rows,
+        } = self.tile_split(p.tile_cols_log2);
         w.flag(true); // uniform_tile_spacing_flag
         for _ in min_cols..cols_log2 {
             w.flag(true); // increment_tile_cols_log2
@@ -2293,8 +2532,6 @@ impl Encoder {
         if cols_log2 < max_cols {
             w.flag(false);
         }
-        let min_tiles = min_cols.max(tl(MAX_TILE_AREA >> 12, sb_rows * sb_cols));
-        let min_rows = min_tiles.saturating_sub(cols_log2);
         if min_rows < max_rows {
             w.flag(false); // increment_tile_rows_log2
         }
@@ -2535,6 +2772,25 @@ impl Encoder {
         };
         backward || hints.iter().any(|&h| dist(h, fwd) < 0)
     }
+}
+
+/// A frame OBU: its header and its tiles.
+fn frame_obu(header: &[u8], tiles: &[Vec<u8>]) -> Vec<u8> {
+    let mut payload = header.to_vec();
+    let n = tiles.len();
+    if n > 1 {
+        // tile_start_and_end_present_flag = 0, then byte alignment.
+        payload.push(0);
+    }
+    for (i, t) in tiles.iter().enumerate() {
+        if i + 1 < n {
+            payload.extend_from_slice(&((t.len() - 1) as u32).to_le_bytes());
+        }
+        payload.extend_from_slice(t);
+    }
+    let mut out = Vec::new();
+    write_obu(&mut out, OBU_FRAME, &payload);
+    out
 }
 
 /// Whether a frame looks like screen content: a good share of its 16x16

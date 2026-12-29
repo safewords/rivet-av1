@@ -256,7 +256,7 @@ impl Decoder {
         self.cur_damaged = true;
         match r {
             Ok((d, lr)) => self.wrapup(f, |data| {
-                let _ = data.device.set(d);
+                let _ = data.device.set(std::sync::Arc::new(d));
                 let _ = data.frame.set(lr);
             }),
             Err(e) => {

@@ -86,8 +86,20 @@ fn basis(kind: u8, log2n: u32) -> &'static Basis {
     &all[kind as usize * 7 + log2n as usize]
 }
 
+/// The weights of the DCTs of 4 to 64 points (each its even coefficients',
+/// then its odd ones') and the ADSTs of 4 to 16, one after the other: the
+/// encoder's kernels' table (`gpu::enc::kernels::Fixed::weights`).
+#[cfg(feature = "gpu")]
+pub(crate) fn weights(out: &mut [f32]) {
+    let dct = (2..=6).flat_map(|n| [&basis(0, n).fe, &basis(0, n).fo]);
+    let adst = (2..=4).map(|n| &basis(1, n).f);
+    for (o, v) in out.iter_mut().zip(dct.chain(adst).flatten()) {
+        *o = *v;
+    }
+}
+
 /// The 2D gain of the inverse transform at `tx_sz` (divided out).
-fn gain(tx_sz: usize) -> f64 {
+pub(crate) fn gain(tx_sz: usize) -> f64 {
     let log2w = TX_WIDTH_LOG2[tx_sz] as u32;
     let log2h = TX_HEIGHT_LOG2[tx_sz] as u32;
     let rect = if log2w.abs_diff(log2h) == 1 {

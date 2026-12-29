@@ -8,6 +8,8 @@
 //! over them. `docs/gpu.md` has the whole design.
 
 pub mod device;
+#[cfg(feature = "encoder")]
+pub(crate) mod enc;
 pub(crate) mod frame;
 pub(crate) mod kernels;
 pub(crate) mod lower;

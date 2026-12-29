@@ -545,6 +545,22 @@ impl RateControl {
         }
     }
 
+    /// `p` with the bits the models as they are now give it: they have
+    /// changed since it was planned if other frames were coded between.
+    #[cfg(feature = "gpu")]
+    pub(crate) fn expected(&self, p: &Planned) -> Planned {
+        Planned {
+            predicted: self.bits(p.class, &p.c, p.qidx, p.ref_q),
+            ..*p
+        }
+    }
+
+    /// Whether a frame has fitted the model of the frames of `class`.
+    #[cfg(feature = "gpu")]
+    pub(crate) fn has_fitted(&self, class: Class) -> bool {
+        self.fitted[class.model()]
+    }
+
     /// Whether a key frame planned with its group should be planned again
     /// with it (and coded again): far from its prediction, the model
     /// refitted to it.

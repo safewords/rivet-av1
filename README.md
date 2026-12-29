@@ -156,6 +156,15 @@ decoder of their own; the CPU decodes the syntax. The frames are the same,
 sample for sample, on the three NVIDIA cards it has run on. [docs/gpu.md](docs/gpu.md) has the design, what is
 refused and the tests.
 
+`Encoder::with_device` does the same for encoding: the searches, the
+transforms, the reconstruction and the filters are kernels, and the CPU
+writes the symbols. The streams are its own, 12 % (small
+clips) to 27 % (720p film) larger than the software encoder's default setting
+at the same quality, and a little over half
+the size of its fastest. It has run on three NVIDIA cards, with the CPU's bytes.
+[docs/gpu-encode.md](docs/gpu-encode.md) has the design, what is refused and
+the measurements.
+
 ### Speed
 
 `Decoder::set_threads(n)` decodes on up to `n` threads, and the frames

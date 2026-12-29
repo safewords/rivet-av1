@@ -30,6 +30,15 @@ pub(crate) enum Step {
     Show { idx: u32 },
 }
 
+/// The highest layer of a group's plan.
+pub(crate) fn top(steps: &[Step]) -> u8 {
+    let layer = |s: &Step| match *s {
+        Step::Code { layer, .. } => layer,
+        Step::Show { .. } => 0,
+    };
+    steps.iter().map(layer).max().unwrap_or(0)
+}
+
 /// The coding order of a group of `n` frames; `n` of 1 or 2 is coded in
 /// display order with no hidden frame.
 pub(crate) fn plan(n: u32) -> Vec<Step> {

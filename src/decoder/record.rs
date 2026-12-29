@@ -28,6 +28,10 @@ pub(crate) enum Pass {
     Parse,
     /// Prediction and reconstruction alone, from a [`RowRecord`].
     Recon,
+    /// The syntax alone, and nothing recorded: the encoder's, writing what
+    /// a device decided and reconstructed.
+    #[cfg_attr(not(all(feature = "encoder", feature = "gpu")), allow(dead_code))]
+    Write,
 }
 
 /// A block as its reconstruction needs it: the fields of [`Block`] that
