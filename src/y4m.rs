@@ -202,7 +202,7 @@ mod tests {
         let file = b"YUV4MPEG2 W4000000000 H4000000000 C420\nFRAME\n";
         assert!(read(file, usize::MAX).is_err());
         let none = b"YUV4MPEG2 W4000000000 H4000000000 C420\n";
-        assert!(read(none, usize::MAX).unwrap().1.is_empty());
+        assert_eq!(read(none, usize::MAX).unwrap().1.len(), 0);
     }
 
     #[test]
