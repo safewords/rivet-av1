@@ -40,6 +40,9 @@ jobs:
         run: if command -v ci-cache-setup >/dev/null; then ci-cache-setup; else echo "no compile cache on this runner"; fi
       - name: Tests (committed vectors, encoder, units)
         run: cargo test --release
+      # The kernels a graphics card runs, on the CPU: no runner needs a card.
+      - name: Tests of the GPU decoder and encoder
+        run: cargo test --release --features gpu
       - name: Property tests and encoder self-check with overflow checks (debug)
         run: cargo test --test fuzz --test encode
 
@@ -65,6 +68,17 @@ jobs:
         run: cargo test --release --test vectors -- --nocapture
         env:
           AV1_REQUIRE_VECTORS: "1"
+      - name: The same through the GPU kernels, on the CPU
+        run: cargo test --release --features gpu --test vectors -- --nocapture
+        env:
+          AV1_REQUIRE_VECTORS: "1"
+          AV1_GPU: "1"
+      - name: The same with the device ahead by up to four frames
+        run: cargo test --release --features gpu --test vectors -- --nocapture
+        env:
+          AV1_REQUIRE_VECTORS: "1"
+          AV1_GPU: "1"
+          AV1_FRAMES_IN_FLIGHT: "4"
 
   msrv:
     name: MSRV (1.99)
