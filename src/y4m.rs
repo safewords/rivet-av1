@@ -133,6 +133,14 @@ pub fn parse_header(data: &[u8]) -> Result<(Y4mInfo, usize)> {
 /// frame does not start with `FRAME` or is cut short.
 pub fn read(data: &[u8], max: usize) -> Result<(Y4mInfo, Vec<Frame>)> {
     let (info, mut pos) = parse_header(data)?;
+    // The header may claim any size: nothing of it is allocated before the file
+    // is known to hold at least one frame's luma.
+    if pos >= data.len() || max == 0 {
+        return Ok((info, Vec::new()));
+    }
+    if u64::from(info.width) * u64::from(info.height) > data.len() as u64 {
+        return Err(Error::invalid("Y4M file ends inside a frame"));
+    }
     let size = Frame::new(info.width, info.height, info.bit_depth, info.chroma)
         .data
         .len();
@@ -187,6 +195,14 @@ mod tests {
         }
         assert!(parse_colorspace("411").is_err());
         assert!(parse_colorspace("444p16").is_err());
+    }
+
+    #[test]
+    fn a_size_the_file_cannot_hold_is_refused() {
+        let file = b"YUV4MPEG2 W4000000000 H4000000000 C420\nFRAME\n";
+        assert!(read(file, usize::MAX).is_err());
+        let none = b"YUV4MPEG2 W4000000000 H4000000000 C420\n";
+        assert!(read(none, usize::MAX).unwrap().1.is_empty());
     }
 
     #[test]
