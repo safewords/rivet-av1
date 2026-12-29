@@ -21,7 +21,7 @@ Without the feature, or without a call to `set_device`, nothing changes.
 | file | what it does |
 |---|---|
 | `src/gpu/device.rs` | the `Device` trait (memory, copies, launches) and `HostDevice`, which runs kernels on the CPU |
-| `src/gpu/kernels.rs`, `kernels/tables.rs` | the kernels, `core` only; compiled here for the CPU and by rivet's `crates/cuda-kernels` for the card |
+| `src/gpu/kernels.rs`, `kernels/tables.rs` | the kernels, `core` only; compiled here for the CPU and by `rivet-kernels` for the cards |
 | `src/gpu/lower.rs` | writes a tile's prediction and residuals down as commands while the tile is parsed |
 | `src/gpu/frame.rs` | adds the filters' commands, uploads everything once, launches, downloads |
 

@@ -2,7 +2,7 @@
 //! sample of a frame.
 //!
 //! This file is compiled twice: here, natively, where the tests run it on
-//! the CPU, and by rivet's `crates/cuda-kernels`, which includes it by path,
+//! the CPU, and by `rivet-kernels`, which includes it by path,
 //! for an NVIDIA card. So it uses `core` alone and names nothing of the
 //! crate. A kernel is a function of the picture's parameter block
 //! ([`Picture`], one for all the kernels) and one item's index; the items
@@ -14,7 +14,7 @@
 //! edge availability, dequantised coefficients.
 
 // A path of its own: this file is a module by `mod` here and by `#[path]`
-// in `cuda-kernels`, which look for a child module in different places.
+// in `rivet-kernels`, which look for a child module in different places.
 #[path = "kernels/tables.rs"]
 pub(crate) mod tables;
 

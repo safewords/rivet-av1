@@ -2,8 +2,8 @@
 //!
 //! Like the decoder's (`super::av1_dec`, whose prediction, transform and
 //! filter arithmetic these call, so that what they reconstruct is what a
-//! decoder will), this file is compiled twice: natively, and by rivet's
-//! `crates/cuda-kernels` for an NVIDIA card. It uses `core` alone.
+//! decoder will), this file is compiled twice: natively, and by
+//! `rivet-kernels` for the cards. It uses `core` alone.
 //!
 //! One parameter block, [`EncPicture`], serves every launch of a picture. A
 //! kernel that runs several times for a picture (a stage of the motion
