@@ -61,6 +61,10 @@ impl TileDecoder<'_, '_> {
     }
 
     #[cfg(not(feature = "gpu"))]
+    #[allow(
+        clippy::unused_self,
+        reason = "the same signature as with the `gpu` feature, which uses it"
+    )]
     #[inline(always)]
     pub(crate) fn enc_choose_mv_mode(&mut self, _is_compound: bool) {}
 
@@ -74,6 +78,10 @@ impl TileDecoder<'_, '_> {
 }
 
 #[cfg(not(feature = "encoder"))]
+#[allow(
+    clippy::unused_self,
+    reason = "the same signature as with the encoder, which uses it"
+)]
 impl TileDecoder<'_, '_> {
     #[inline(always)]
     pub(crate) fn planned_lr(&self, _plane: usize, _idx: usize) -> LrChoice {

@@ -60,13 +60,13 @@ pub(super) fn picture(cfg: &Config, content: Content, t: usize, seed: u64) -> Fr
         };
         for y in 0..pl.height {
             for x in 0..pl.width {
-                let (lx, ly) = ((x << sx) as f64, (y << sy) as f64);
+                let (lx, ly) = (f64::from(x << sx), f64::from(y << sy));
                 let v = match content {
                     Content::Flat => 90 + 20 * p as i64,
                     Content::Noise => rng.below(256) as i64,
                     Content::Moving | Content::Cut => {
                         let tt = t as f64;
-                        let k = scene as f64 + p as f64 * 0.7;
+                        let k = f64::from(scene) + p as f64 * 0.7;
                         let front = (lx - 40.0 - 3.0 * tt).hypot(ly - 30.0 - tt) < 22.0;
                         let v = if front {
                             wave(lx * 1.7 - 5.1 * tt, ly * 1.7 - 1.7 * tt, k + 3.0)
@@ -119,11 +119,11 @@ pub(super) fn psnr(a: &Frame, b: &Frame) -> f64 {
     let mut s = 0f64;
     for y in 0..pl.height {
         for x in 0..pl.width {
-            s += (a.sample(0, x, y) as f64 - b.sample(0, x, y) as f64).powi(2);
+            s += (f64::from(a.sample(0, x, y)) - f64::from(b.sample(0, x, y))).powi(2);
         }
     }
-    let max = ((1u32 << a.bit_depth) - 1) as f64;
-    10.0 * (max * max * (pl.width * pl.height) as f64 / s.max(1e-9)).log10()
+    let max = f64::from((1u32 << a.bit_depth) - 1);
+    10.0 * (max * max * f64::from(pl.width * pl.height) / s.max(1e-9)).log10()
 }
 
 /// Encodes, decodes in software and compares sample for sample.
@@ -415,9 +415,9 @@ fn threads_do_not_change_the_stream() {
             out
         };
         let one = run(1, 1, true);
-        assert!(one == run(4, 1, true));
-        assert!(one == run(1, 5, true));
-        assert!(one == run(3, 3, false));
+        assert!(one == run(4, 1, true), "not the same stream");
+        assert!(one == run(1, 5, true), "not the same stream");
+        assert!(one == run(3, 3, false), "not the same stream");
     }
 }
 
@@ -537,6 +537,7 @@ fn a_device_that_fails_is_an_error_from_then_on() {
 
 #[test]
 fn what_cannot_be_done_is_said_at_once() {
+    type Set<'a> = &'a dyn Fn(&mut Config);
     let new = |f: &dyn Fn(&mut Config)| {
         let mut c = config(64, 64, 100);
         f(&mut c);
@@ -545,7 +546,6 @@ fn what_cannot_be_done_is_said_at_once() {
             Err(e) => e.to_string(),
         }
     };
-    type Set<'a> = &'a dyn Fn(&mut Config);
     let cases: [(&str, Set); 7] = [
         ("film_grain", &|c| c.film_grain = true),
         ("quantizer", &|c| c.quantizer = 0),

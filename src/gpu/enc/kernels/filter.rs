@@ -5,7 +5,7 @@ use super::super::av1_dec::{
     CDEF_DIRECTIONS, CDEF_PRI_TAPS, CDEF_UV_DIR, Clip, Edge, cdef_direction, cdef_plane, constrain,
     deblock_edge, floor_log2, get, load,
 };
-use super::*;
+use super::{CDEF_SETS, CDEF_UV, CDEF_Y, EncPicture};
 
 /// The edges a block has with the one to its left (the first pass of
 /// items) or above it, those of one unit, in every plane (7.14.2). Blocks
@@ -21,7 +21,7 @@ pub unsafe fn av1_enc_deblock(e: &EncPicture, item: u32) {
         return;
     }
     // SAFETY: a unit of the picture.
-    let level = |x: u32, y: u32| unsafe { load(e.map, e.unit(x, y)) } as u32;
+    let level = |x: u32, y: u32| u32::from(unsafe { load(e.map, e.unit(x, y)) });
     let here = level(ux, uy);
     let (at, before) = if pass == 0 {
         (ux, (ux.wrapping_sub(1), uy))
@@ -38,7 +38,7 @@ pub unsafe fn av1_enc_deblock(e: &EncPicture, item: u32) {
         let (lw, lh) = e.unit_shift(plane);
         // SAFETY: the table.
         let side = |level: u32| unsafe {
-            let t = &(*e.fixed).tx[(plane > 0) as usize][level as usize & 3];
+            let t = &(*e.fixed).tx[usize::from(plane > 0)][level as usize & 3];
             1u32 << if pass == 0 { t.log2w } else { t.log2h }
         };
         let size = side(here)
@@ -99,12 +99,12 @@ pub fn cdef_uv_strength(i: u32) -> [u8; 2] {
 #[inline(always)]
 fn strengths(e: &EncPicture, y: u32, uv: u32) -> [i32; 4] {
     let ([a, b], [c, d]) = (cdef_y_strength(y), cdef_uv_strength(uv));
-    let sec = |s: u8| if s == 3 { 4 } else { s as i32 };
+    let sec = |s: u8| if s == 3 { 4 } else { i32::from(s) };
     let shift = e.pic.bit_depth - 8;
     [
-        (a as i32) << shift,
+        i32::from(a) << shift,
         sec(b) << shift,
-        (c as i32) << shift,
+        i32::from(c) << shift,
         sec(d) << shift,
     ]
 }
@@ -121,7 +121,7 @@ unsafe fn passed_by(e: &EncPicture, ux: u32, uy: u32) -> bool {
     }
     // SAFETY: a unit of the picture and its block.
     unsafe {
-        let level = load(e.map, e.unit(ux, uy)) as u32;
+        let level = u32::from(load(e.map, e.unit(ux, uy)));
         let first = !((1u32 << level) - 1);
         load(e.blocks, e.unit(ux & first, uy & first)).skip != 0
     }
@@ -161,9 +161,9 @@ pub unsafe fn av1_enc_cdef_try(e: &EncPicture, item: u32) {
             } else {
                 get(&UV_PRI, (group - luma) as usize)
             };
-            let sums = cdef_errors(e, plane, [ux, uy], pri as i32, dir);
+            let sums = cdef_errors(e, plane, [ux, uy], i32::from(pri), dir);
             #[cfg(debug_assertions)]
-            check_errors(e, plane, [ux, uy], pri as i32, dir, sums);
+            check_errors(e, plane, [ux, uy], i32::from(pri), dir, sums);
             let mut i = 0;
             while i < 4 {
                 err[i] += sums[i] as f32 * get(&e.weight, plane);
@@ -213,7 +213,7 @@ fn cdef_errors(
         let t = get(&CDEF_UV_DIR, p.ssx as usize);
         (pri, get(&get(&t, p.ssy as usize), dir))
     };
-    let damping = p.cdef_damping + shift as i32 - (plane > 0) as i32;
+    let damping = p.cdef_damping + shift as i32 - i32::from(plane > 0);
     let adjust = |s: i32| (damping - floor_log2(s.max(1) as u32)).max(0);
     let pri_adjust = adjust(pri);
     let sec = [1 << shift, 2 << shift, 4 << shift];
@@ -242,8 +242,8 @@ fn cdef_errors(
         // SAFETY: samples of the unit.
         let (x, want) = unsafe {
             (
-                *p.at(plane, px as u32, py as u32) as i32,
-                *e.est.at(plane, px as u32, py as u32) as i32,
+                i32::from(*p.at(plane, px as u32, py as u32)),
+                i32::from(*e.est.at(plane, px as u32, py as u32)),
             )
         };
         let mut sums = [0i32; 4];
@@ -256,7 +256,7 @@ fn cdef_errors(
             let (tx, ty) = (px + sign * dx, py + sign * dy);
             if tx >= 0 && tx < xlim && ty >= 0 && ty < ylim {
                 // SAFETY: a sample of the frame.
-                let v = unsafe { *p.at(plane, tx as u32, ty as u32) } as i32;
+                let v = i32::from(unsafe { *p.at(plane, tx as u32, ty as u32) });
                 if t < 4 {
                     let w = get(&get(&CDEF_PRI_TAPS, kind), t >> 1);
                     let c = w * constrain(v - x, pri, pri_adjust);
@@ -280,7 +280,7 @@ fn cdef_errors(
         }
         let (lo2, hi2) = (lo.min(lo2), hi.max(hi2));
         let of = |sum: i32, lo: i32, hi: i32| {
-            let d = (x + ((8 + sum - (sum < 0) as i32) >> 4)).clip(lo, hi) - want;
+            let d = (x + ((8 + sum - i32::from(sum < 0)) >> 4)).clip(lo, hi) - want;
             (d * d) as u32
         };
         err[0] += of(sums[0], lo, hi);
@@ -310,10 +310,10 @@ fn check_errors(
         let s = [pri, sec, pri, sec];
         cdef_plane(&e.pic, plane, at, s, e.pic.cdef_damping, dir, |x, y, v| {
             // SAFETY: a sample of the source.
-            let d = unsafe { *e.est.at(plane, x, y) } as i32 - v;
+            let d = i32::from(unsafe { *e.est.at(plane, x, y) }) - v;
             sum += (d * d) as u32;
         });
-        debug_assert!(sum == sums[i]);
+        debug_assert_eq!(sum, sums[i]);
         i += 1;
     }
 }

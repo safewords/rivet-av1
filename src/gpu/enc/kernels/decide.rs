@@ -5,7 +5,10 @@ use core::sync::atomic::{AtomicU32, Ordering};
 
 use super::super::av1_dec::{Clip, INTRA_CFL, Intra, at_mut, get, intra_piece, load};
 use super::motion::{average_of, best_mvs, pair_of, pred_from};
-use super::*;
+use super::{
+    Cand, EncPicture, KIND_COMPOUND, KIND_INTRA, KIND_SINGLE, LEVELS, SEARCH_STAGES, intra_command,
+    predict_unit,
+};
 
 /// The prediction of each block that its luma, transformed, and its bits
 /// say is best: from one reference, from two, or intra.
@@ -49,7 +52,7 @@ pub unsafe fn av1_enc_choose(e: &EncPicture, item: u32) {
         inter.bits = costs.inter[1]
             + get(&costs.reference, inter.refs[0] as usize)
             + costs.compound[0]
-            + search_bits(e, inter.refs[0] as u32, level, [ux, uy], inter.mv[0]);
+            + search_bits(e, u32::from(inter.refs[0]), level, [ux, uy], inter.mv[0]);
         if e.pairs != 0 {
             let refs = pair_of(e, level, ux, uy);
             let mut s = 0u32;
@@ -62,8 +65,8 @@ pub unsafe fn av1_enc_choose(e: &EncPicture, item: u32) {
             let bits = costs.compound[1]
                 + get(&costs.reference, refs[0] as usize)
                 + get(&costs.reference, refs[1] as usize)
-                + search_bits(e, refs[0] as u32, level, [ux, uy], v[0])
-                + search_bits(e, refs[1] as u32, level, [ux, uy], v[1]);
+                + search_bits(e, u32::from(refs[0]), level, [ux, uy], v[0])
+                + search_bits(e, u32::from(refs[1]), level, [ux, uy], v[1]);
             let j = s as f32 + l * bits;
             if j < best {
                 best = j;
@@ -100,12 +103,13 @@ pub unsafe fn av1_enc_choose(e: &EncPicture, item: u32) {
 /// # Safety
 /// See [`EncPicture`]; the predictions are chosen.
 pub unsafe fn av1_enc_prune(e: &EncPicture, item: u32) {
+    /// Where each level starts in `least`.
+    const FROM: [u32; 4] = [0, 64, 80, 84];
     let across = (e.gw / 8).max(1);
     let (sx, sy) = (item % across * 8, item / across * 8);
     // The least a block looks to cost whole or split, the levels one after
-    // the other, and where each level starts.
+    // the other.
     let mut least = [0f32; 85];
-    const FROM: [u32; 4] = [0, 64, 80, 84];
     // Whether a block is worth trying, and whether splitting it is.
     let mut whole = [0u32; 3];
     let mut split = [0u32; 3];
@@ -232,7 +236,7 @@ pub unsafe fn av1_enc_predict(e: &EncPicture, item: u32) {
                 let command: Intra =
                     intra_command(e, plane, level, [bx, by], mode, angle, alpha, false);
                 debug_assert!(command.mode != INTRA_CFL || plane > 0);
-                let (ox, oy) = (x - command.x as u32, y - command.y as u32);
+                let (ox, oy) = (x - u32::from(command.x), y - u32::from(command.y));
                 intra_piece(&e.est, &command, [ox, oy, ox + w, oy + h], |i, j, v| {
                     *to.add(((j - oy) * stride + i - ox) as usize) = v.clip(0, max) as u16;
                 });
@@ -293,6 +297,10 @@ pub unsafe fn av1_enc_partition(e: &EncPicture, item: u32) {
         }
         let mut whole = f32::MAX;
         // (One not tried is not in the running.)
+        #[allow(
+            clippy::float_cmp,
+            reason = "the value itself, stored as the mark of a block not tried"
+        )]
         if e.fits(level, ux, uy) && load(e.txs, b).cost != f32::MAX {
             let c = &mut *e.cands.add(b as usize);
             let (mut coded, mut zero) = (0f32, 0f32);
@@ -305,14 +313,14 @@ pub unsafe fn av1_enc_partition(e: &EncPicture, item: u32) {
             }
             coded += e.lambda * costs.skip[0];
             zero += e.lambda * costs.skip[1];
-            c.skip = (zero <= coded) as u8;
+            c.skip = u8::from(zero <= coded);
             whole = coded.min(zero) + e.lambda * (c.bits + costs.whole[level as usize & 3]);
         }
         if level == 0 {
             parts = f32::MAX;
         }
         let split = level > 0 && parts < whole;
-        *e.split.add(b as usize) = split as u8;
+        *e.split.add(b as usize) = u8::from(split);
         *e.cost.add(b as usize) = parts.min(whole);
     }
 }
@@ -393,7 +401,7 @@ pub unsafe fn av1_enc_copy(e: &EncPicture, item: u32) {
     }
     // SAFETY: the unit's level and block, and its samples.
     unsafe {
-        let level = load(e.map, u) as u32;
+        let level = u32::from(load(e.map, u));
         let first = !((1u32 << level) - 1);
         if !e.fits(level, ux & first, uy & first) {
             return;
@@ -425,7 +433,7 @@ pub unsafe fn av1_enc_convert(e: &EncPicture, item: u32) {
     let (ux, uy) = e.place(item);
     // SAFETY: the unit's level, and its block if it is its first.
     unsafe {
-        let level = load(e.map, item) as u32;
+        let level = u32::from(load(e.map, item));
         if (ux | uy) & ((1 << level) - 1) != 0 || !e.fits(level, ux, uy) {
             return;
         }
@@ -453,7 +461,7 @@ pub unsafe fn av1_enc_finish(e: &EncPicture, item: u32) {
     let (ux, uy) = e.place(item);
     // SAFETY: the unit's level, and its block if it is its first.
     unsafe {
-        let level = load(e.map, item) as u32;
+        let level = u32::from(load(e.map, item));
         if (ux | uy) & ((1 << level) - 1) != 0 || !e.fits(level, ux, uy) {
             return;
         }
@@ -463,6 +471,6 @@ pub unsafe fn av1_enc_finish(e: &EncPicture, item: u32) {
             any |= load(e.txs, (plane * LEVELS + level) * units + item).eob;
             plane += 1;
         }
-        (*e.blocks.add(item as usize)).skip = (any == 0) as u8;
+        (*e.blocks.add(item as usize)).skip = u8::from(any == 0);
     }
 }

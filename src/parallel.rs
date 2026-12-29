@@ -102,7 +102,7 @@ pub(crate) fn run(n: usize, job: &(dyn Fn(usize) + Sync)) {
             s.spawn(move || job(k));
         }
         job(0);
-    })
+    });
 }
 
 /// A job the pool's threads are in.
@@ -294,31 +294,6 @@ impl Inner {
     /// nothing, if the pool cannot take the job (it is in the middle of
     /// one, or has no thread to give).
     fn run(self: &Arc<Self>, n: usize, job: &(dyn Fn(usize) + Sync)) -> bool {
-        {
-            let mut st = self.lock();
-            if st.job.is_some() || st.shutdown {
-                return false;
-            }
-            if self.grow(&mut st, n) == 0 {
-                return false;
-            }
-            // SAFETY: only the lifetime changes. The job is not called
-            // after this function returns: `Leave`, below, waits for every
-            // thread that took an index to come back, on return and on
-            // unwinding alike, and clears the job before anything else can
-            // take one.
-            let job = unsafe {
-                std::mem::transmute::<
-                    *const (dyn Fn(usize) + Sync + '_),
-                    *const (dyn Fn(usize) + Sync + 'static),
-                >(job)
-            };
-            st.job = Some(Job::Borrowed(job));
-            st.next = 1;
-            st.limit = n;
-            st.panicked = false;
-        }
-        self.work.notify_all();
         /// Ends the job: no further index is given out, and the threads
         /// that have one are waited for.
         struct Leave<'a>(&'a Inner);
@@ -332,14 +307,42 @@ impl Inner {
                 st.job = None;
             }
         }
+
+        {
+            let mut st = self.lock();
+            if st.job.is_some() || st.shutdown {
+                return false;
+            }
+            if self.grow(&mut st, n) == 0 {
+                return false;
+            }
+            // SAFETY: only the lifetime changes. The job is not called
+            // after this function returns: `Leave`, above, waits for every
+            // thread that took an index to come back, on return and on
+            // unwinding alike, and clears the job before anything else can
+            // take one.
+            #[allow(
+                clippy::transmute_ptr_to_ptr,
+                reason = "a cast cannot lengthen the lifetime in a trait object's type"
+            )]
+            let job = unsafe {
+                std::mem::transmute::<
+                    *const (dyn Fn(usize) + Sync + '_),
+                    *const (dyn Fn(usize) + Sync + 'static),
+                >(job)
+            };
+            st.job = Some(Job::Borrowed(job));
+            st.next = 1;
+            st.limit = n;
+            st.panicked = false;
+        }
+        self.work.notify_all();
         let leave = Leave(self);
         // The caller is index 0. The job is a loop over a shared queue, so
         // when this returns there is nothing left to start.
         job(0);
         drop(leave);
-        if self.lock().panicked {
-            panic!("a decoder thread panicked");
-        }
+        assert!(!self.lock().panicked, "a decoder thread panicked");
         true
     }
 }

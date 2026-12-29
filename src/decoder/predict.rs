@@ -1,12 +1,32 @@
 //! The prediction processes of 7.11: intra (7.11.2), inter (7.11.3),
 //! palette (7.11.4) and chroma from luma (7.11.5).
 
+use std::cmp::Ordering;
 use std::sync::OnceLock;
 
-use crate::consts::*;
+use crate::consts::{
+    ANGLE_STEP, BLOCK_8X8, BLOCK_SIZES, COMPOUND_AVERAGE, COMPOUND_DIFFWTD, COMPOUND_DISTANCE,
+    COMPOUND_INTRA, COMPOUND_WEDGE, DC_PRED, DIV_LUT_BITS, DIV_LUT_PREC_BITS, EIGHTTAP,
+    EIGHTTAP_SHARP, EIGHTTAP_SMOOTH, FILTER_BITS, GLOBAL_GLOBALMV, GLOBALMV, H_PRED, II_DC_PRED,
+    II_H_PRED, II_SMOOTH_PRED, II_V_PRED, INTRA_FILTER_SCALE_BITS, INTRA_FRAME, LAST_FRAME,
+    LOCALWARP, LS_MV_MAX, MASK_MASTER_SIZE, MAX_FRAME_DISTANCE, MAX_SB_SIZE, MI_SIZE, MI_SIZE_LOG2,
+    OBMC, REF_SCALE_SHIFT, SCALE_SUBPEL_BITS, SMOOTH_H_PRED, SMOOTH_PRED, SMOOTH_V_PRED,
+    SUBPEL_BITS, SUBPEL_MASK, TRANSLATION, V_PRED, WARP_PARAM_REDUCE_BITS, WARPEDDIFF_PREC_BITS,
+    WARPEDMODEL_NONDIAGAFFINE_CLAMP, WARPEDMODEL_PREC_BITS, WARPEDMODEL_TRANS_CLAMP,
+    WARPEDPIXEL_PREC_SHIFTS, block_height, block_width, clip3, round2, round2_64, round2signed,
+    round2signed_64,
+};
 use crate::decoder::state::{Mv, PlaneBuf};
 use crate::decoder::tile::{TileDecoder, is_directional_mode};
-use crate::tables::*;
+use crate::tables::{
+    DIV_LUT, DR_INTRA_DERIVATIVE, II_WEIGHTS_1D, INTRA_EDGE_KERNEL, INTRA_FILTER_TAPS,
+    MI_HEIGHT_LOG2, MI_WIDTH_LOG2, MODE_TO_ANGLE, NUM_4X4_BLOCKS_HIGH, NUM_4X4_BLOCKS_WIDE,
+    OBMC_MASK_2, OBMC_MASK_4, OBMC_MASK_8, OBMC_MASK_16, OBMC_MASK_32, QUANT_DIST_LOOKUP,
+    QUANT_DIST_WEIGHT, SM_WEIGHTS_TX_4X4, SM_WEIGHTS_TX_8X8, SM_WEIGHTS_TX_16X16,
+    SM_WEIGHTS_TX_32X32, SM_WEIGHTS_TX_64X64, SUBPEL_FILTERS, TX_HEIGHT, TX_HEIGHT_LOG2, TX_WIDTH,
+    TX_WIDTH_LOG2, WEDGE_BITS, WEDGE_CODEBOOK, WEDGE_MASTER_OBLIQUE_EVEN, WEDGE_MASTER_OBLIQUE_ODD,
+    WEDGE_MASTER_VERTICAL,
+};
 
 /// Offset of index 0 in the edge arrays (indices down to -2 are used).
 const EDGE_OFF: usize = 16;
@@ -94,7 +114,9 @@ impl TileDecoder<'_, '_> {
                 let mut some_use_intra = false;
                 for r in 0..(num4x4_h << sub_y) {
                     for c in 0..(num4x4_w << sub_x) {
-                        if self.mi(cand_row + r, cand_col + c).ref_frame[0] as i32 == INTRA_FRAME {
+                        if i32::from(self.mi(cand_row + r, cand_col + c).ref_frame[0])
+                            == INTRA_FRAME
+                        {
                             some_use_intra = true;
                         }
                     }
@@ -132,6 +154,10 @@ impl TileDecoder<'_, '_> {
 
     /// The intra prediction process (7.11.2).
     #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::fn_params_excessive_bools,
+        reason = "what is and is not decoded around the block, as 7.11.2 passes it"
+    )]
     pub(crate) fn predict_intra(
         &mut self,
         plane: usize,
@@ -184,9 +210,9 @@ impl TileDecoder<'_, '_> {
             let line = &self.above_line[plane];
             let px = |xx: usize, yy: usize| {
                 if yy < top {
-                    line[xx] as i32
+                    i32::from(line[xx])
                 } else {
-                    cur.mine(xx, yy) as i32
+                    i32::from(cur.mine(xx, yy))
                 }
             };
             for i in 0..w + h {
@@ -266,7 +292,7 @@ impl TileDecoder<'_, '_> {
                     for k in 0..w {
                         sum += above[EDGE_OFF + k];
                     }
-                    sum += ((w + h) >> 1) as i32;
+                    sum += usize::midpoint(w, h) as i32;
                     sum / (w + h) as i32
                 } else if have_left {
                     let mut sum = 0i32;
@@ -337,12 +363,12 @@ impl TileDecoder<'_, '_> {
                         } else if j4 == 0 && i == 0 {
                             left[EDGE_OFF + (i2 << 1) - 1]
                         } else {
-                            pred[((i2 << 1) - 1) * w + (j4 << 2) + i - 1] as i32
+                            i32::from(pred[((i2 << 1) - 1) * w + (j4 << 2) + i - 1])
                         }
                     } else if j4 == 0 {
                         left[EDGE_OFF + (i2 << 1) + i - 5]
                     } else {
-                        pred[((i2 << 1) + i - 5) * w + (j4 << 2) - 1] as i32
+                        i32::from(pred[((i2 << 1) + i - 5) * w + (j4 << 2) - 1])
                     };
                 }
                 for i1 in 0..2 {
@@ -409,12 +435,12 @@ impl TileDecoder<'_, '_> {
                 }
             }
             let filter_type = self.get_filter_type(plane);
-            upsample_above = intra_edge_upsample(wi, hi, filter_type, p_angle - 90) as u32;
+            upsample_above = u32::from(intra_edge_upsample(wi, hi, filter_type, p_angle - 90));
             let num_px = w + if p_angle < 90 { h } else { 0 };
             if upsample_above != 0 {
                 intra_edge_upsample_apply(above, num_px, maxv);
             }
-            upsample_left = intra_edge_upsample(wi, hi, filter_type, p_angle - 180) as u32;
+            upsample_left = u32::from(intra_edge_upsample(wi, hi, filter_type, p_angle - 180));
             let num_px = h + if p_angle > 180 { w } else { 0 };
             if upsample_left != 0 {
                 intra_edge_upsample_apply(left, num_px, maxv);
@@ -543,7 +569,7 @@ impl TileDecoder<'_, '_> {
         let mode = if plane == 0 {
             m.y_mode as usize
         } else {
-            if m.ref_frame[0] as i32 > INTRA_FRAME {
+            if i32::from(m.ref_frame[0]) > INTRA_FRAME {
                 return false;
             }
             m.uv_mode as usize
@@ -621,7 +647,7 @@ impl TileDecoder<'_, '_> {
                     let mut t = 0i32;
                     for dy in 0..=sub_y {
                         for dx in 0..=sub_x {
-                            t += luma.mine(luma_x + dx, luma_y + dy) as i32;
+                            t += i32::from(luma.mine(luma_x + dx, luma_y + dy));
                         }
                     }
                     let v = t << (3 - sub_x - sub_y);
@@ -638,7 +664,7 @@ impl TileDecoder<'_, '_> {
         let cur = &mut self.f.cur.planes[plane];
         for i in 0..h {
             for j in 0..w {
-                let dc = cur.mine(start_x + j, start_y + i) as i32;
+                let dc = i32::from(cur.mine(start_x + j, start_y + i));
                 let scaled = round2signed(alpha * (l[i * w + j] - luma_avg), 6);
                 cur.set(
                     start_x + j,
@@ -662,7 +688,7 @@ impl TileDecoder<'_, '_> {
         cand_col: usize,
     ) {
         let cand = *self.mi(cand_row, cand_col);
-        let is_compound = cand.ref_frame[1] as i32 > INTRA_FRAME;
+        let is_compound = i32::from(cand.ref_frame[1]) > INTRA_FRAME;
         let rv = self.f.rounding_variables(is_compound);
         if plane == 0 && self.b.motion_mode == LOCALWARP {
             self.warp_estimation();
@@ -698,7 +724,7 @@ impl TileDecoder<'_, '_> {
         // Set when the prediction went straight into the frame.
         let mut written = false;
         for ref_list in 0..lists {
-            let ref_frame = cand.ref_frame[ref_list] as i32;
+            let ref_frame = i32::from(cand.ref_frame[ref_list]);
             let mut global_valid = false;
             let gm_ref = if ref_frame > INTRA_FRAME {
                 ref_frame as usize
@@ -805,8 +831,8 @@ impl TileDecoder<'_, '_> {
                     && !self.b.is_inter_intra
                     && stx == one
                     && sty == one
-                    && (sx >> 6) & SUBPEL_MASK as i64 == 0
-                    && ((sy & 1023) >> 6) & SUBPEL_MASK as i64 == 0
+                    && (sx >> 6) & i64::from(SUBPEL_MASK) == 0
+                    && ((sy & 1023) >> 6) & i64::from(SUBPEL_MASK) == 0
                 {
                     // A whole-sample motion vector into an unscaled
                     // reference, and nothing to blend with: both filters
@@ -948,6 +974,7 @@ impl TileDecoder<'_, '_> {
         cand: &crate::decoder::state::Mi,
         rv: RoundingVars,
     ) -> bool {
+        use crate::consts::SIMPLE;
         use crate::dsp::mc;
         if self.b.compound_type != COMPOUND_AVERAGE
             || self.b.use_intrabc
@@ -968,7 +995,7 @@ impl TileDecoder<'_, '_> {
         // block starts in it.
         let mut from = [(0usize, 0i32, 0i32, 0i64, 0i64); 2];
         for (ref_list, slot) in from.iter_mut().enumerate() {
-            let ref_frame = cand.ref_frame[ref_list] as i32;
+            let ref_frame = i32::from(cand.ref_frame[ref_list]);
             if ref_frame <= INTRA_FRAME
                 || (may_warp && self.f.hdr.gm_type[ref_frame as usize] > TRANSLATION)
             {
@@ -1004,7 +1031,8 @@ impl TileDecoder<'_, '_> {
         let cur = &mut f.cur.planes[plane];
         let stride = cur.stride;
         let whole = |&(_, _, _, sx, sy): &(usize, i32, i32, i64, i64)| {
-            (sx >> 6) & SUBPEL_MASK as i64 == 0 && ((sy & 1023) >> 6) & SUBPEL_MASK as i64 == 0
+            (sx >> 6) & i64::from(SUBPEL_MASK) == 0
+                && ((sy & 1023) >> 6) & i64::from(SUBPEL_MASK) == 0
         };
         let whole = whole(&from[0]) && whole(&from[1]);
         BUFFERS.with_borrow_mut(|buffers| {
@@ -1092,24 +1120,24 @@ impl TileDecoder<'_, '_> {
         for yy in 0..h {
             for xx in 0..w {
                 let m = if (sub_x == 0 && sub_y == 0) || (interintra && !wedge_interintra) {
-                    mask[yy * 128 + xx] as i32
+                    i32::from(mask[yy * 128 + xx])
                 } else if sub_x != 0 && sub_y == 0 {
                     round2(
-                        mask[yy * 128 + 2 * xx] as i32 + mask[yy * 128 + 2 * xx + 1] as i32,
+                        i32::from(mask[yy * 128 + 2 * xx]) + i32::from(mask[yy * 128 + 2 * xx + 1]),
                         1,
                     )
                 } else {
                     round2(
-                        mask[2 * yy * 128 + 2 * xx] as i32
-                            + mask[2 * yy * 128 + 2 * xx + 1] as i32
-                            + mask[(2 * yy + 1) * 128 + 2 * xx] as i32
-                            + mask[(2 * yy + 1) * 128 + 2 * xx + 1] as i32,
+                        i32::from(mask[2 * yy * 128 + 2 * xx])
+                            + i32::from(mask[2 * yy * 128 + 2 * xx + 1])
+                            + i32::from(mask[(2 * yy + 1) * 128 + 2 * xx])
+                            + i32::from(mask[(2 * yy + 1) * 128 + 2 * xx + 1]),
                         2,
                     )
                 };
                 if interintra {
                     let pred0 = round2(preds[0][yy * w + xx], post).clamp(0, maxv);
-                    let pred1 = cur.mine(xx + dst_x, yy + dst_y) as i32;
+                    let pred1 = i32::from(cur.mine(xx + dst_x, yy + dst_y));
                     cur.set(
                         xx + dst_x,
                         yy + dst_y,
@@ -1139,7 +1167,7 @@ impl TileDecoder<'_, '_> {
         }
         let d0 = dist[1];
         let d1 = dist[0];
-        let order = (d0 <= d1) as usize;
+        let order = usize::from(d0 <= d1);
         if d0 == 0 || d1 == 0 {
             return (QUANT_DIST_LOOKUP[3][order], QUANT_DIST_LOOKUP[3][1 - order]);
         }
@@ -1175,7 +1203,7 @@ impl TileDecoder<'_, '_> {
                 let cand_col = x4 | 1;
                 let cand_sz = self.mi(cand_row, cand_col).mi_size as usize;
                 let step4 = NUM_4X4_BLOCKS_WIDE[cand_sz].clamp(2, 16);
-                if self.mi(cand_row, cand_col).ref_frame[0] as i32 > INTRA_FRAME {
+                if i32::from(self.mi(cand_row, cand_col).ref_frame[0]) > INTRA_FRAME {
                     n_count += 1;
                     let pred_w = w.min((step4 * MI_SIZE) >> sub_x);
                     let pred_h = (h >> 1).min(32 >> sub_y);
@@ -1198,7 +1226,7 @@ impl TileDecoder<'_, '_> {
                 let cand_row = y4 | 1;
                 let cand_sz = self.mi(cand_row, cand_col).mi_size as usize;
                 let step4 = NUM_4X4_BLOCKS_HIGH[cand_sz].clamp(2, 16);
-                if self.mi(cand_row, cand_col).ref_frame[0] as i32 > INTRA_FRAME {
+                if i32::from(self.mi(cand_row, cand_col).ref_frame[0]) > INTRA_FRAME {
                     n_count += 1;
                     let pred_w = (w >> 1).min(32 >> sub_x);
                     let pred_h = h.min((step4 * MI_SIZE) >> sub_y);
@@ -1227,7 +1255,8 @@ impl TileDecoder<'_, '_> {
     ) {
         let cand = *self.mi(cand_row, cand_col);
         let mv = cand.mv[0];
-        let ref_idx = self.f.hdr.ref_frame_idx[(cand.ref_frame[0] as i32 - LAST_FRAME) as usize];
+        let ref_idx =
+            self.f.hdr.ref_frame_idx[(i32::from(cand.ref_frame[0]) - LAST_FRAME) as usize];
         let (sub_x, sub_y) = self.f.plane_ss(plane);
         let pred_x = (x4 * 4) >> sub_x;
         let pred_y = (y4 * 4) >> sub_y;
@@ -1266,7 +1295,7 @@ impl TileDecoder<'_, '_> {
             for j in 0..pred_w {
                 let o = obmc_pred[i * pred_w + j].clamp(0, maxv);
                 let m = if pass == 0 { mask[i] } else { mask[j] };
-                let c = cur.mine(pred_x + j, pred_y + i) as i32;
+                let c = i32::from(cur.mine(pred_x + j, pred_y + i));
                 cur.set(
                     pred_x + j,
                     pred_y + i,
@@ -1288,16 +1317,16 @@ impl TileDecoder<'_, '_> {
         let mid_x = self.b.mi_col as i64 * 4 + w4 * 2 - 1;
         let suy = mid_y * 8;
         let sux = mid_x * 8;
-        let duy = suy + self.b.mv[0][0] as i64;
-        let dux = sux + self.b.mv[0][1] as i64;
+        let duy = suy + i64::from(self.b.mv[0][0]);
+        let dux = sux + i64::from(self.b.mv[0][1]);
         let ls = |a: i64, b: i64| ((a * b) >> 2) + (a + b);
         for i in 0..self.b.num_samples {
             let c = self.b.cand_list[i];
-            let sy = c[0] as i64 - suy;
-            let sx = c[1] as i64 - sux;
-            let dy = c[2] as i64 - duy;
-            let dx = c[3] as i64 - dux;
-            if (sx - dx).abs() < LS_MV_MAX as i64 && (sy - dy).abs() < LS_MV_MAX as i64 {
+            let sy = i64::from(c[0]) - suy;
+            let sx = i64::from(c[1]) - sux;
+            let dy = i64::from(c[2]) - duy;
+            let dx = i64::from(c[3]) - dux;
+            if (sx - dx).abs() < i64::from(LS_MV_MAX) && (sy - dy).abs() < i64::from(LS_MV_MAX) {
                 a[0][0] += ls(sx, sx) + 8;
                 a[0][1] += ls(sx, sy) + 4;
                 a[1][1] += ls(sy, sy) + 8;
@@ -1319,7 +1348,7 @@ impl TileDecoder<'_, '_> {
             div_shift = 0;
         }
         let rd = |v: i128| -> i64 {
-            let p = v * div_factor as i128;
+            let p = v * i128::from(div_factor);
             let r = if div_shift == 0 {
                 p
             } else if p >= 0 {
@@ -1327,39 +1356,43 @@ impl TileDecoder<'_, '_> {
             } else {
                 -((-p + (1i128 << (div_shift - 1))) >> div_shift)
             };
-            r.clamp(i64::MIN as i128, i64::MAX as i128) as i64
+            r.clamp(i128::from(i64::MIN), i128::from(i64::MAX)) as i64
         };
         let nondiag = |v: i128| -> i32 {
             rd(v).clamp(
-                -WARPEDMODEL_NONDIAGAFFINE_CLAMP as i64 + 1,
-                WARPEDMODEL_NONDIAGAFFINE_CLAMP as i64 - 1,
+                i64::from(-WARPEDMODEL_NONDIAGAFFINE_CLAMP) + 1,
+                i64::from(WARPEDMODEL_NONDIAGAFFINE_CLAMP) - 1,
             ) as i32
         };
         let diag = |v: i128| -> i32 {
             rd(v).clamp(
-                (1i64 << WARPEDMODEL_PREC_BITS) - WARPEDMODEL_NONDIAGAFFINE_CLAMP as i64 + 1,
-                (1i64 << WARPEDMODEL_PREC_BITS) + WARPEDMODEL_NONDIAGAFFINE_CLAMP as i64 - 1,
+                (1i64 << WARPEDMODEL_PREC_BITS) - i64::from(WARPEDMODEL_NONDIAGAFFINE_CLAMP) + 1,
+                (1i64 << WARPEDMODEL_PREC_BITS) + i64::from(WARPEDMODEL_NONDIAGAFFINE_CLAMP) - 1,
             ) as i32
         };
-        let (a00, a01, a11) = (a[0][0] as i128, a[0][1] as i128, a[1][1] as i128);
+        let (a00, a01, a11) = (
+            i128::from(a[0][0]),
+            i128::from(a[0][1]),
+            i128::from(a[1][1]),
+        );
         let p = &mut self.b.local_warp_params;
-        p[2] = diag(a11 * bx[0] as i128 - a01 * bx[1] as i128);
-        p[3] = nondiag(-a01 * bx[0] as i128 + a00 * bx[1] as i128);
-        p[4] = nondiag(a11 * by[0] as i128 - a01 * by[1] as i128);
-        p[5] = diag(-a01 * by[0] as i128 + a00 * by[1] as i128);
-        let mvx = self.b.mv[0][1] as i64;
-        let mvy = self.b.mv[0][0] as i64;
+        p[2] = diag(a11 * i128::from(bx[0]) - a01 * i128::from(bx[1]));
+        p[3] = nondiag(-a01 * i128::from(bx[0]) + a00 * i128::from(bx[1]));
+        p[4] = nondiag(a11 * i128::from(by[0]) - a01 * i128::from(by[1]));
+        p[5] = diag(-a01 * i128::from(by[0]) + a00 * i128::from(by[1]));
+        let mvx = i64::from(self.b.mv[0][1]);
+        let mvy = i64::from(self.b.mv[0][0]);
         let vx = mvx * (1 << (WARPEDMODEL_PREC_BITS - 3))
-            - (mid_x * (p[2] as i64 - (1 << WARPEDMODEL_PREC_BITS)) + mid_y * p[3] as i64);
+            - (mid_x * (i64::from(p[2]) - (1 << WARPEDMODEL_PREC_BITS)) + mid_y * i64::from(p[3]));
         let vy = mvy * (1 << (WARPEDMODEL_PREC_BITS - 3))
-            - (mid_x * p[4] as i64 + mid_y * (p[5] as i64 - (1 << WARPEDMODEL_PREC_BITS)));
+            - (mid_x * i64::from(p[4]) + mid_y * (i64::from(p[5]) - (1 << WARPEDMODEL_PREC_BITS)));
         p[0] = vx.clamp(
-            -WARPEDMODEL_TRANS_CLAMP as i64,
-            WARPEDMODEL_TRANS_CLAMP as i64 - 1,
+            i64::from(-WARPEDMODEL_TRANS_CLAMP),
+            i64::from(WARPEDMODEL_TRANS_CLAMP) - 1,
         ) as i32;
         p[1] = vy.clamp(
-            -WARPEDMODEL_TRANS_CLAMP as i64,
-            WARPEDMODEL_TRANS_CLAMP as i64 - 1,
+            i64::from(-WARPEDMODEL_TRANS_CLAMP),
+            i64::from(WARPEDMODEL_TRANS_CLAMP) - 1,
         ) as i32;
     }
 
@@ -1390,7 +1423,7 @@ impl TileDecoder<'_, '_> {
         let last_y = ((r.frame_height as i64 + sub_y as i64) >> sub_y) - 1;
         let src_x = ((x + j8 * 8 + 4) << sub_x) as i64;
         let src_y = ((y + i8 * 8 + 4) << sub_y) as i64;
-        let wp: [i64; 6] = warp_params.map(|v| v as i64);
+        let wp: [i64; 6] = warp_params.map(i64::from);
         let dst_x = wp[2] * src_x + wp[3] * src_y + wp[0];
         let dst_y = wp[4] * src_x + wp[5] * src_y + wp[1];
         let (_, alpha, beta, gamma, delta) = setup_shear(warp_params);
@@ -1421,9 +1454,9 @@ impl TileDecoder<'_, '_> {
             let i1 = r as i64 - 7;
             for (c, column) in columns.iter_mut().enumerate() {
                 let i2 = c as i64 - 4;
-                let sx = sx4 + alpha as i64 * i2 + beta as i64 * i1;
+                let sx = sx4 + i64::from(alpha) * i2 + i64::from(beta) * i1;
                 let offs = (round2_64(sx, WARPEDDIFF_PREC_BITS as u32)
-                    + WARPEDPIXEL_PREC_SHIFTS as i64) as usize;
+                    + i64::from(WARPEDPIXEL_PREC_SHIFTS)) as usize;
                 let s = mc::dot8(&row[c..], &mc::WARPED_FILTERS16[offs]);
                 column[r] = round2(s, rv.round0) as i16;
             }
@@ -1432,9 +1465,9 @@ impl TileDecoder<'_, '_> {
         let lim_j = 4.min(w as i64 - j8 as i64 * 8 - 4);
         for i1 in -4i64..lim_i {
             for i2 in -4i64..lim_j {
-                let sy = sy4 + gamma as i64 * i2 + delta as i64 * i1;
+                let sy = sy4 + i64::from(gamma) * i2 + i64::from(delta) * i1;
                 let offs = (round2_64(sy, WARPEDDIFF_PREC_BITS as u32)
-                    + WARPEDPIXEL_PREC_SHIFTS as i64) as usize;
+                    + i64::from(WARPEDPIXEL_PREC_SHIFTS)) as usize;
                 let column = &columns[(i2 + 4) as usize];
                 let s = mc::dot8(&column[(i1 + 4) as usize..], &mc::WARPED_FILTERS16[offs]);
                 let py = (i8 as i64 * 8 + i1 + 4) as usize;
@@ -1495,24 +1528,24 @@ impl crate::decoder::FrameCtx {
         y: usize,
         mv: Mv,
     ) -> (i64, i64, i64, i64) {
-        let fw = self.hdr.frame_width as i64;
-        let fh = self.hdr.frame_height as i64;
+        let fw = i64::from(self.hdr.frame_width);
+        let fh = i64::from(self.hdr.frame_height);
         // A reference of the frame's own size has a scale of exactly one;
         // no need to divide to find that out for every block.
-        let x_scale = if ref_upscaled_width as i64 == fw {
+        let x_scale = if i64::from(ref_upscaled_width) == fw {
             1 << REF_SCALE_SHIFT
         } else {
-            (((ref_upscaled_width as i64) << REF_SCALE_SHIFT) + fw / 2) / fw
+            ((i64::from(ref_upscaled_width) << REF_SCALE_SHIFT) + fw / 2) / fw
         };
-        let y_scale = if ref_frame_height as i64 == fh {
+        let y_scale = if i64::from(ref_frame_height) == fh {
             1 << REF_SCALE_SHIFT
         } else {
-            (((ref_frame_height as i64) << REF_SCALE_SHIFT) + fh / 2) / fh
+            ((i64::from(ref_frame_height) << REF_SCALE_SHIFT) + fh / 2) / fh
         };
         let (sub_x, sub_y) = self.plane_ss(plane);
         let half_sample = 1i64 << (SUBPEL_BITS - 1);
-        let orig_x = ((x as i64) << SUBPEL_BITS) + ((2 * mv[1] as i64) >> sub_x) + half_sample;
-        let orig_y = ((y as i64) << SUBPEL_BITS) + ((2 * mv[0] as i64) >> sub_y) + half_sample;
+        let orig_x = ((x as i64) << SUBPEL_BITS) + ((2 * i64::from(mv[1])) >> sub_x) + half_sample;
+        let orig_y = ((y as i64) << SUBPEL_BITS) + ((2 * i64::from(mv[0])) >> sub_y) + half_sample;
         let base_x = orig_x * x_scale - (half_sample << REF_SCALE_SHIFT);
         let base_y = orig_y * y_scale - (half_sample << REF_SCALE_SHIFT);
         let off = (1i64 << (SCALE_SUBPEL_BITS - SUBPEL_BITS)) / 2;
@@ -1605,8 +1638,8 @@ pub(crate) fn block_inter_prediction(
             rv,
             pred,
             &mut buf[..inter_h * w],
-        )
-    })
+        );
+    });
 }
 
 /// The samples of a reference at rows `y0..y0 + rows` and columns `x0..x0 +
@@ -1624,8 +1657,8 @@ fn source_window<'a>(
     last_y: i32,
     edge: &'a mut Vec<u16>,
 ) -> (&'a [u16], usize) {
-    let inside_x = x0 >= 0 && x0 + cols as i64 <= last_x as i64 + 1;
-    if inside_x && y0 >= 0 && y0 + rows as i64 <= last_y as i64 + 1 {
+    let inside_x = x0 >= 0 && x0 + cols as i64 <= i64::from(last_x) + 1;
+    if inside_x && y0 >= 0 && y0 + rows as i64 <= i64::from(last_y) + 1 {
         let at = y0 as usize * refp.stride + x0 as usize;
         return (&refp.data[at..], refp.stride);
     }
@@ -1633,12 +1666,12 @@ fn source_window<'a>(
         edge.resize(rows * cols, 0);
     }
     for (r, out) in edge[..rows * cols].chunks_exact_mut(cols).enumerate() {
-        let row = refp.row((y0 + r as i64).clamp(0, last_y as i64) as usize);
+        let row = refp.row((y0 + r as i64).clamp(0, i64::from(last_y)) as usize);
         if inside_x {
             out.copy_from_slice(&row[x0 as usize..][..cols]);
         } else {
             for (c, v) in out.iter_mut().enumerate() {
-                *v = row[(x0 + c as i64).clamp(0, last_x as i64) as usize];
+                *v = row[(x0 + c as i64).clamp(0, i64::from(last_x)) as usize];
             }
         }
     }
@@ -1696,7 +1729,7 @@ fn block_inter_prediction_unscaled(
             intermediate,
         );
         for (o, &v) in pred[..w * h].iter_mut().zip(&pred16[..w * h]) {
-            *o = v as i32 + bias;
+            *o = i32::from(v) + bias;
         }
     });
 }
@@ -1786,15 +1819,15 @@ thread_local! {
 /// worth and its overshoot).
 ///
 /// The same arithmetic as the general process, with what a filter phase
-/// of zero makes of it taken directly. A phase of zero is the filter `128
-/// * sample`, so:
+/// of zero makes of it taken directly. A phase of zero is the filter
+/// `128 * sample`, so:
 ///
 /// - with none in either direction the prediction is the sample shifted
 ///   up by `14 - InterRound0 - InterRound1`;
 /// - with a horizontal one alone only the block's own rows are filtered,
 ///   and the vertical pass is `Round2(128 * v, InterRound1)`: nothing for a
-///   compound block (`InterRound1` is 7), a rounding shift by `InterRound1
-///   - 7` otherwise;
+///   compound block (`InterRound1` is 7), a rounding shift by
+///   `InterRound1 - 7` otherwise;
 /// - with a vertical one alone the intermediates are the samples shifted
 ///   up by `7 - InterRound0`, so the vertical filter runs over the
 ///   reference's samples themselves with that much less of a shift.
@@ -1821,8 +1854,8 @@ fn block_inter_prediction16(
     intermediate: &mut Vec<i16>,
 ) {
     use crate::dsp::mc;
-    let phase_x = ((x >> 6) & SUBPEL_MASK as i64) as usize;
-    let phase_y = (((y & 1023) >> 6) & SUBPEL_MASK as i64) as usize;
+    let phase_x = ((x >> 6) & i64::from(SUBPEL_MASK)) as usize;
+    let phase_y = (((y & 1023) >> 6) & i64::from(SUBPEL_MASK)) as usize;
     let fx = mc::Taps::of(filt_x, phase_x);
     let fy = mc::Taps::of(filt_y, phase_y);
     let (round0, round1) = (rv.round0, rv.round1);
@@ -1840,7 +1873,7 @@ fn block_inter_prediction16(
             let shift = 14 - round0 - round1;
             for (r, out) in pred.chunks_exact_mut(w).enumerate() {
                 for (o, &s) in out.iter_mut().zip(&src[r * stride..][..w]) {
-                    *o = (((s as i32) << shift) - bias) as i16;
+                    *o = ((i32::from(s) << shift) - bias) as i16;
                 }
             }
         }
@@ -1897,10 +1930,10 @@ fn block_inter_prediction_with(
 ) {
     if x_step == 1 << SCALE_SUBPEL_BITS && y_step == 1 << SCALE_SUBPEL_BITS {
         // Unscaled: one filter phase per direction for the whole block.
-        let fx = &SUBPEL_FILTERS[filt_x][((x >> 6) & SUBPEL_MASK as i64) as usize];
-        let fy = &SUBPEL_FILTERS[filt_y][(((y & 1023) >> 6) & SUBPEL_MASK as i64) as usize];
+        let fx = &SUBPEL_FILTERS[filt_x][((x >> 6) & i64::from(SUBPEL_MASK)) as usize];
+        let fy = &SUBPEL_FILTERS[filt_y][(((y & 1023) >> 6) & i64::from(SUBPEL_MASK)) as usize];
         let x0 = (x >> 10) - 3;
-        let inside_x = x0 >= 0 && x0 + w as i64 + 7 <= last_x as i64 + 1;
+        let inside_x = x0 >= 0 && x0 + w as i64 + 7 <= i64::from(last_x) + 1;
         let mut padded = [0u16; 128 + 8];
         for r in 0..inter_h {
             let yy = clip3(0, last_y, ((y >> 10) + r as i64 - 3) as i32) as usize;
@@ -1927,19 +1960,19 @@ fn block_inter_prediction_with(
         let row = refp.row(yy);
         for c in 0..w {
             let p = x + x_step * c as i64;
-            let f = &SUBPEL_FILTERS[filt_x][((p >> 6) & SUBPEL_MASK as i64) as usize];
+            let f = &SUBPEL_FILTERS[filt_x][((p >> 6) & i64::from(SUBPEL_MASK)) as usize];
             let base = (p >> 10) - 3;
             let mut s = 0i32;
             for t in 0..8 {
                 let xx = clip3(0, last_x, (base + t as i64) as i32) as usize;
-                s += f[t] * row[xx] as i32;
+                s += f[t] * i32::from(row[xx]);
             }
             intermediate[r * w + c] = round2(s, rv.round0);
         }
     }
     for r in 0..h {
         let p = (y & 1023) + y_step * r as i64;
-        let f = &SUBPEL_FILTERS[filt_y][((p >> 6) & SUBPEL_MASK as i64) as usize];
+        let f = &SUBPEL_FILTERS[filt_y][((p >> 6) & i64::from(SUBPEL_MASK)) as usize];
         let base = (p >> 10) as usize;
         for c in 0..w {
             let mut s = 0i32;
@@ -1956,11 +1989,11 @@ fn block_inter_prediction_with(
 pub(crate) fn setup_shear(wp: &[i32; 6]) -> (bool, i32, i32, i32, i32) {
     let alpha0 = clip3(-32768, 32767, wp[2] - (1 << WARPEDMODEL_PREC_BITS));
     let beta0 = clip3(-32768, 32767, wp[3]);
-    let (div_shift, div_factor) = resolve_divisor(wp[2] as i64);
-    let v = (wp[4] as i64) << WARPEDMODEL_PREC_BITS;
+    let (div_shift, div_factor) = resolve_divisor(i64::from(wp[2]));
+    let v = i64::from(wp[4]) << WARPEDMODEL_PREC_BITS;
     let gamma0 = round2signed_64(v * div_factor, div_shift as u32).clamp(-32768, 32767) as i32;
-    let w = wp[3] as i64 * wp[4] as i64;
-    let delta0 = (wp[5] as i64
+    let w = i64::from(wp[3]) * i64::from(wp[4]);
+    let delta0 = (i64::from(wp[5])
         - round2signed_64(w * div_factor, div_shift as u32)
         - (1 << WARPEDMODEL_PREC_BITS))
         .clamp(-32768, 32767) as i32;
@@ -1990,7 +2023,7 @@ pub(crate) fn resolve_divisor(d: i64) -> (i32, i64) {
         e << (DIV_LUT_BITS - n)
     };
     let div_shift = n + DIV_LUT_PREC_BITS;
-    let factor = DIV_LUT[f as usize] as i64;
+    let factor = i64::from(DIV_LUT[f as usize]);
     (div_shift, if d < 0 { -factor } else { factor })
 }
 
@@ -2138,13 +2171,13 @@ fn wedge_masks() -> &'static WedgeMasks {
     static M: OnceLock<WedgeMasks> = OnceLock::new();
     M.get_or_init(|| {
         const N: usize = MASK_MASTER_SIZE;
-        let mut master = vec![[[0i32; N]; N]; 6];
         const OBL63: usize = 3;
         const VERT: usize = 1;
         const OBL27: usize = 2;
         const OBL117: usize = 4;
         const OBL153: usize = 5;
         const HORZ: usize = 0;
+        let mut master = vec![[[0i32; N]; N]; 6];
         let w = N;
         let h = N;
         for j in 0..w {
@@ -2180,12 +2213,10 @@ fn wedge_masks() -> &'static WedgeMasks {
             for wedge in 0..16 {
                 let w4 = NUM_4X4_BLOCKS_WIDE[bsize];
                 let h4 = NUM_4X4_BLOCKS_HIGH[bsize];
-                let shape = if h4 > w4 {
-                    0
-                } else if h4 < w4 {
-                    1
-                } else {
-                    2
+                let shape = match h4.cmp(&w4) {
+                    Ordering::Greater => 0,
+                    Ordering::Less => 1,
+                    Ordering::Equal => 2,
                 };
                 let cb = WEDGE_CODEBOOK[shape][wedge];
                 let dir = cb[0];
@@ -2199,7 +2230,7 @@ fn wedge_masks() -> &'static WedgeMasks {
                     sum += master[dir][yoff + i][xoff];
                 }
                 let avg = (sum + (w + h - 1) as i32 / 2) / (w + h - 1) as i32;
-                let flip_sign = (avg < 32) as usize;
+                let flip_sign = usize::from(avg < 32);
                 let mut m0 = vec![0u8; w * h];
                 let mut m1 = vec![0u8; w * h];
                 for i in 0..h {
@@ -2258,10 +2289,10 @@ mod tests {
                         let mut plane = PlaneBuf::new(96, 80, 0);
                         for (i, v) in plane.data.as_mut_slice().iter_mut().enumerate() {
                             let (x, y) = (i % 96, i / 96);
-                            *v = if (positive(x) == positive(y)) != invert {
-                                max
-                            } else {
+                            *v = if (positive(x) == positive(y)) == invert {
                                 0
+                            } else {
+                                max
                             };
                         }
                         // Columns and rows 0 to 7 under the taps: the
@@ -2400,7 +2431,7 @@ mod tests {
                             &mut edge,
                             &mut intermediate,
                         );
-                        let got: Vec<i32> = got.iter().map(|&v| v as i32 + bias).collect();
+                        let got: Vec<i32> = got.iter().map(|&v| i32::from(v) + bias).collect();
                         assert_eq!(
                             want, got,
                             "{bit_depth}-bit compound {compound} {w}x{h} at {x},{y} {filters:?}"

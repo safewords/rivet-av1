@@ -16,7 +16,11 @@
 //! variant that the walker did not code as planned is dropped.
 
 use crate::Result;
-use crate::consts::*;
+use crate::consts::{
+    BLOCK_8X8, BLOCK_32X32, COMPOUND_DIFFWTD, COMPOUND_DISTANCE, COMPOUND_WEDGE, DC_PRED, GLOBALMV,
+    H_PRED, II_DC_PRED, II_H_PRED, II_SMOOTH_PRED, II_V_PRED, INTRA_FRAME, LOCALWARP, MI_SIZE,
+    OBMC, SIMPLE, SMOOTH_PRED, SWITCHABLE, TRANSLATION, V_PRED, block_height, block_width,
+};
 use crate::decoder::predict::wedge_mask;
 use crate::decoder::state::Mv;
 use crate::decoder::tile::{
@@ -28,7 +32,7 @@ use crate::encoder::{
     FORCE_WARP, FORCE_WEDGE, FORCE_WEDGE_INTERINTRA,
 };
 use crate::symbol::Coder;
-use crate::tables::*;
+use crate::tables::WEDGE_BITS;
 
 /// Where a block's search stands, for probing: the state to put back
 /// before each probe.
@@ -104,7 +108,7 @@ impl TileDecoder<'_, '_> {
         };
         // Whether the luma vectors have a sub-sample part (row, column): a
         // filter does nothing at a whole sample.
-        let lists = 1 + (base.ref_frame2 > INTRA_FRAME) as usize;
+        let lists = 1 + usize::from(base.ref_frame2 > INTRA_FRAME);
         let base_mv = self.b.mv;
         let base_refs = self.b.ref_frame;
         // The cost in bits of each filter in each direction, in the
@@ -113,7 +117,7 @@ impl TileDecoder<'_, '_> {
         for (dir, bits) in filter_bits.iter_mut().enumerate() {
             let ctx = self.interp_filter_ctx(dir);
             for (f, b) in bits.iter_mut().enumerate() {
-                *b = Coder::cost(&self.cdf.interp_filter[ctx], f) as f64 / 256.0;
+                *b = f64::from(Coder::cost(&self.cdf.interp_filter[ctx], f)) / 256.0;
             }
         }
         let frac = self.b.mv[..lists].iter().fold([false; 2], |f, mv| {
@@ -212,7 +216,7 @@ impl TileDecoder<'_, '_> {
                 let mut q = best_mm.1;
                 q.interp_filter = pair;
                 let cost = self.probe(from, q, |b| {
-                    b.interp_filter == [pair[0] as u32, pair[1] as u32]
+                    b.interp_filter == [u32::from(pair[0]), u32::from(pair[1])]
                 })?;
                 let tool = if pair == forced_pair { FORCE_FILTER } else { 0 };
                 keep(&mut out, cost, q, tool);
@@ -359,13 +363,13 @@ impl TileDecoder<'_, '_> {
         let mut intra = Vec::with_capacity(w * h);
         for i in 0..h {
             for j in 0..w {
-                intra.push(cur.data[(y + i) * cur.stride + x + j] as i32);
+                intra.push(i32::from(cur.data[(y + i) * cur.stride + x + j]));
             }
         }
         let mut inter = Vec::new();
         self.inter_pred(0, x, y, w, h, ii.ref_frame, ii.mv[0], &mut inter);
         let maxv = (1i32 << self.f.bit_depth) - 1;
-        for v in inter.iter_mut() {
+        for v in &mut inter {
             *v = (*v).clamp(0, maxv);
         }
         // The mask weighs the intra prediction (sign 0).
@@ -399,7 +403,7 @@ impl TileDecoder<'_, '_> {
             for j in 0..w {
                 let k = i * w + j;
                 d.push((a[k] - b[k]) as f32 / 64.0);
-                t.push((src[j] as i32 - b[k]) as f32);
+                t.push((i32::from(src[j]) - b[k]) as f32);
             }
         }
         masks
@@ -407,7 +411,7 @@ impl TileDecoder<'_, '_> {
             .map(|m| {
                 let mut sum = 0f32;
                 for ((&mk, &dk), &tk) in m.iter().zip(&d).zip(&t) {
-                    let v = mk as f32 * dk - tk;
+                    let v = f32::from(mk) * dk - tk;
                     sum += v * v;
                 }
                 sum

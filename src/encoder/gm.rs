@@ -14,7 +14,11 @@
 //! that is nearly a translation is coded as one.
 
 use crate::bits::BitWriter;
-use crate::consts::*;
+use crate::consts::{
+    AFFINE, ALTREF_FRAME, GM_ABS_ALPHA_BITS, GM_ABS_TRANS_BITS, GM_ABS_TRANS_ONLY_BITS,
+    GM_ALPHA_PREC_BITS, GM_TRANS_ONLY_PREC_BITS, GM_TRANS_PREC_BITS, IDENTITY, LAST_FRAME, ROTZOOM,
+    TRANSLATION, WARPEDMODEL_PREC_BITS,
+};
 use crate::decoder::predict::setup_shear;
 
 /// The identity model's parameters.
@@ -163,10 +167,10 @@ impl Plane {
             let (y0, y1) = ((2 * y).min(self.h - 1), (2 * y + 1).min(self.h - 1));
             for x in 0..w {
                 let (x0, x1) = ((2 * x).min(self.w - 1), (2 * x + 1).min(self.w - 1));
-                let s = self.data[y0 * self.w + x0] as u32
-                    + self.data[y0 * self.w + x1] as u32
-                    + self.data[y1 * self.w + x0] as u32
-                    + self.data[y1 * self.w + x1] as u32;
+                let s = u32::from(self.data[y0 * self.w + x0])
+                    + u32::from(self.data[y0 * self.w + x1])
+                    + u32::from(self.data[y1 * self.w + x0])
+                    + u32::from(self.data[y1 * self.w + x1]);
                 data.push(((s + 2) >> 2) as u16);
             }
         }
@@ -188,8 +192,8 @@ impl Plane {
             let yy = (ry + i as i32).clamp(0, r.h as i32 - 1) as usize;
             for j in 0..n {
                 let xx = (rx + j as i32).clamp(0, r.w as i32 - 1) as usize;
-                let p = self.data[(y + i) * self.w + x + j] as i32;
-                s += (p - r.data[yy * r.w + xx] as i32).unsigned_abs();
+                let p = i32::from(self.data[(y + i) * self.w + x + j]);
+                s += (p - i32::from(r.data[yy * r.w + xx])).unsigned_abs();
             }
         }
         s
@@ -318,12 +322,12 @@ fn correspondences(src: &Plane, rf: &Plane, bit_depth: u32) -> Vec<Corr> {
             // along it).
             let (mut gx, mut gy) = (0u64, 0u64);
             for i in 0..n {
-                let row = &src.data[(by + i) * src.w + bx..][..n + 1];
+                let row = &src.data[(by + i) * src.w + bx..][..=n];
                 let below = &src.data[(by + i + 1) * src.w + bx..][..n];
                 for j in 0..n {
-                    let d = (row[j + 1] as i64 - row[j] as i64) >> shift;
+                    let d = (i64::from(row[j + 1]) - i64::from(row[j])) >> shift;
                     gx += (d * d) as u64;
-                    let d = (below[j] as i64 - row[j] as i64) >> shift;
+                    let d = (i64::from(below[j]) - i64::from(row[j])) >> shift;
                     gy += (d * d) as u64;
                 }
             }
@@ -368,7 +372,7 @@ fn correspondences(src: &Plane, rf: &Plane, bit_depth: u32) -> Vec<Corr> {
             }
             // The sub-sample position: a parabola through the costs on
             // each side of the best.
-            let c0 = src.sad(rf, bx, by, n, vx, vy) as f64;
+            let c0 = f64::from(src.sad(rf, bx, by, n, vx, vy));
             let sub = |m: f64, p: f64| {
                 let den = m + p - 2.0 * c0;
                 if den > 0.0 {
@@ -378,18 +382,18 @@ fn correspondences(src: &Plane, rf: &Plane, bit_depth: u32) -> Vec<Corr> {
                 }
             };
             let fx = sub(
-                src.sad(rf, bx, by, n, vx - 1, vy) as f64,
-                src.sad(rf, bx, by, n, vx + 1, vy) as f64,
+                f64::from(src.sad(rf, bx, by, n, vx - 1, vy)),
+                f64::from(src.sad(rf, bx, by, n, vx + 1, vy)),
             );
             let fy = sub(
-                src.sad(rf, bx, by, n, vx, vy - 1) as f64,
-                src.sad(rf, bx, by, n, vx, vy + 1) as f64,
+                f64::from(src.sad(rf, bx, by, n, vx, vy - 1)),
+                f64::from(src.sad(rf, bx, by, n, vx, vy + 1)),
             );
             out.push(Corr {
                 x: bx as f64 + n as f64 / 2.0,
                 y: by as f64 + n as f64 / 2.0,
-                dx: vx as f64 + fx,
-                dy: vy as f64 + fy,
+                dx: f64::from(vx) + fx,
+                dy: f64::from(vy) + fy,
             });
             bx += n;
         }
@@ -424,8 +428,8 @@ fn quantise(ty: u32, m: &Affine) -> Option<[i32; 6]> {
     };
     for &i in idxs {
         let (prec_diff, round, _, mx) = param_coding(ty, i);
-        let v = ((raw[i] - round as f64) / (1i64 << prec_diff) as f64).round() as i64;
-        if v.abs() > mx as i64 {
+        let v = ((raw[i] - f64::from(round)) / (1i64 << prec_diff) as f64).round() as i64;
+        if v.abs() > i64::from(mx) {
             return None;
         }
         p[i] = ((v as i32) << prec_diff) + round;
@@ -441,15 +445,22 @@ fn quantise(ty: u32, m: &Affine) -> Option<[i32; 6]> {
 fn dequantise(ty: u32, p: &[i32; 6]) -> Affine {
     let one = (1i64 << WARPEDMODEL_PREC_BITS) as f64;
     if ty == TRANSLATION {
-        [1.0, 0.0, p[1] as f64 / one, 0.0, 1.0, p[0] as f64 / one]
+        [
+            1.0,
+            0.0,
+            f64::from(p[1]) / one,
+            0.0,
+            1.0,
+            f64::from(p[0]) / one,
+        ]
     } else {
         [
-            p[2] as f64 / one,
-            p[3] as f64 / one,
-            p[0] as f64 / one,
-            p[4] as f64 / one,
-            p[5] as f64 / one,
-            p[1] as f64 / one,
+            f64::from(p[2]) / one,
+            f64::from(p[3]) / one,
+            f64::from(p[0]) / one,
+            f64::from(p[4]) / one,
+            f64::from(p[5]) / one,
+            f64::from(p[1]) / one,
         ]
     }
 }
@@ -477,6 +488,8 @@ pub(crate) fn estimate(
     h: usize,
     bit_depth: u32,
 ) -> Option<(u32, [i32; 6])> {
+    /// A correspondence agrees with a model it is within a sample of.
+    const THRESHOLD: f64 = 1.0;
     if w < 64 || h < 64 {
         return None;
     }
@@ -486,9 +499,7 @@ pub(crate) fn estimate(
     if cs.len() < 12 {
         return None;
     }
-    // Random sample consensus over rotations and zooms: a correspondence
-    // agrees with a model it is within a sample of.
-    const THRESHOLD: f64 = 1.0;
+    // Random sample consensus over rotations and zooms.
     let agree = |m: &Affine| cs.iter().filter(|c| error(m, c) < THRESHOLD).count();
     let mut rng = Rng(0x9E37_79B9_7F4A_7C15);
     let mut best: Option<(usize, Affine)> = None;

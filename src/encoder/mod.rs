@@ -34,7 +34,14 @@ mod wavefront;
 use std::sync::Arc;
 
 use crate::bits::{BitReader, BitWriter};
-use crate::consts::*;
+use crate::consts::{
+    ALTREF_FRAME, ALTREF2_FRAME, BWDREF_FRAME, CP_BT_709, CP_UNSPECIFIED, EIGHTTAP, GOLDEN_FRAME,
+    IDENTITY, INTER_FRAME, KEY_FRAME, LAST_FRAME, LAST2_FRAME, LAST3_FRAME, MAX_TILE_AREA,
+    MAX_TILE_COLS, MAX_TILE_ROWS, MAX_TILE_WIDTH, MC_IDENTITY, MC_UNSPECIFIED, MI_SIZE,
+    NUM_REF_FRAMES, OBU_FRAME, OBU_FRAME_HEADER, OBU_METADATA, OBU_SEQUENCE_HEADER,
+    OBU_TEMPORAL_DELIMITER, REFS_PER_FRAME, RESTORE_NONE, RESTORE_SWITCHABLE, RESTORE_WIENER,
+    SELECT_INTEGER_MV, SELECT_SCREEN_CONTENT_TOOLS, TC_SRGB, TC_UNSPECIFIED,
+};
 use crate::decoder::Decoder;
 use crate::decoder::tile::TileDecoder;
 use crate::frame::{ChromaFormat, ColorInfo, Frame, HdrMetadata};
@@ -48,7 +55,7 @@ use crate::{Error, Result};
 /// and -0.6 % BD-rate PSNR-YUV; of 8, -0.9 % to -0.2 %.)
 const SHORT_GROUP: usize = 4;
 /// See `Encoder::follow_content`: frames four apart in the test clips
-/// cost 0.05 (akiyo) to 0.76 (ducks_take_off) of their intra cost in the
+/// cost 0.05 (akiyo) to 0.76 (`ducks_take_off`) of their intra cost in the
 /// lookahead, in fast pans 0.8 to 0.99.
 const LOW_CORRELATION: f64 = 0.85;
 /// A pan whose frames cross the threshold back and forth codes worse in
@@ -164,6 +171,10 @@ pub struct Config {
 /// The encoder's coding tools, each switchable (for measurement, or to
 /// trade quality for speed). [`Tools::for_speed`] gives each speed's set.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "tools switched one by one, a public type"
+)]
 pub struct Tools {
     /// Rate-distortion search: partitions and block modes chosen by trial
     /// coding, the rate from the CDFs in force. Off: a variance test and
@@ -438,6 +449,7 @@ pub const FORCE_WEDGE_INTERINTRA: u8 = 9;
 
 impl Tools {
     /// The tools a speed setting uses (0 slowest to 10 fastest).
+    #[must_use]
     pub fn for_speed(speed: u32) -> Self {
         let s = speed.min(10);
         Tools {
@@ -605,7 +617,7 @@ impl Tools {
     pub(crate) fn plane_weight(&self, plane: usize) -> u64 {
         match plane {
             0 => 4,
-            p => self.chroma_weight[p - 1] as u64,
+            p => u64::from(self.chroma_weight[p - 1]),
         }
     }
 
@@ -701,6 +713,7 @@ impl Tools {
 impl Config {
     /// Settings for a `width` x `height` 8-bit 4:2:0 stream at quantiser
     /// 100, speed [`DEFAULT_SPEED`].
+    #[must_use]
     pub fn new(width: u32, height: u32) -> Self {
         Config {
             width,
@@ -731,12 +744,14 @@ impl Config {
     /// samples and of frames, the tiles, and the bits, if there is a target
     /// for them (without one, how many bits a stream takes is not known when
     /// its header is written). 31 when no level does.
+    #[must_use]
     pub fn lowest_level(&self, fps: f64) -> u32 {
         let bits = self.target_bits_per_frame.map_or(0.0, |b| b as f64 * fps);
         crate::decoder::lowest_level(self.width, self.height, fps, self.tile_cols_log2, bits)
     }
 
     /// The chroma format coded: [`Config::chroma`], or monochrome.
+    #[must_use]
     pub fn chroma_format(&self) -> ChromaFormat {
         if self.monochrome {
             ChromaFormat::Mono
@@ -748,17 +763,21 @@ impl Config {
     /// The `seq_profile` this format and bit depth need (6.4.1): 0 for
     /// 4:2:0 and monochrome at 8 and 10 bits, 1 for 4:4:4 at 8 and 10, 2 for
     /// 4:2:2 and for everything at 12 bits.
+    #[must_use]
     pub fn profile(&self) -> u32 {
         match (self.chroma_format(), self.bit_depth) {
-            (_, 12) => 2,
+            (_, 12) | (ChromaFormat::Yuv422, _) => 2,
             (ChromaFormat::Yuv444, _) => 1,
-            (ChromaFormat::Yuv422, _) => 2,
             _ => 0,
         }
     }
 }
 
 /// Encodes frames into AV1 temporal units.
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "states that do not depend on each other"
+)]
 pub struct Encoder {
     cfg: Config,
     seq: Arc<SequenceHeader>,
@@ -883,6 +902,10 @@ impl GroupPlan {
 
 /// What one frame's header says, as the encoder chooses it.
 #[derive(Clone, Debug)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "what a header says, each by its own name"
+)]
 struct FrameParams {
     key: bool,
     qidx: u32,
@@ -1049,6 +1072,7 @@ fn ratio(cur: &lookahead::Plane, from: &lookahead::Plane, step: usize) -> f64 {
 
 impl Encoder {
     /// An encoder with the given settings.
+    #[must_use]
     pub fn new(cfg: Config) -> Self {
         let bits = |v: u32| 32 - (v.max(1) - 1).leading_zeros().min(31);
         let w_bits = bits(cfg.width).max(1);
@@ -1129,7 +1153,7 @@ impl Encoder {
             },
             film_grain_params_present: cfg.film_grain,
         };
-        let q = cfg.quantizer.clamp(1, 255) as f64;
+        let q = f64::from(cfg.quantizer.clamp(1, 255));
         let rc = cfg.target_bits_per_frame.map(|t| {
             rc::RateControl::new(
                 t,
@@ -1149,10 +1173,10 @@ impl Encoder {
             dec,
             frame_num: 0,
             shown: 0,
-            queue: Default::default(),
+            queue: std::collections::VecDeque::new(),
             received: 0,
             received_since_key: 0,
-            ready: Default::default(),
+            ready: std::collections::VecDeque::new(),
             pending: Vec::new(),
             short_groups: false,
             anchor: 0,
@@ -1169,7 +1193,7 @@ impl Encoder {
             last_slot: 0,
             last2_slot: 1,
             next_screen_content: false,
-            next_grain: Default::default(),
+            next_grain: FilmGrainParams::default(),
             grain_prev: None,
             anchor_plane: None,
             in_flight: 0.0,
@@ -1180,6 +1204,7 @@ impl Encoder {
 
     /// The reconstruction of the last frame encoded: what a decoder will
     /// output for it.
+    #[must_use]
     pub fn reconstruction(&self) -> Option<&Frame> {
         self.recon.as_ref()
     }
@@ -1194,23 +1219,27 @@ impl Encoder {
 
     /// Whether the next frame given to [`Encoder::encode`] will be a key
     /// frame.
+    #[must_use]
     pub fn next_is_keyframe(&self) -> bool {
         self.force_key
             || self.received == 0
-            || self.received_since_key >= self.cfg.keyframe_interval.max(1) as u64
+            || self.received_since_key >= u64::from(self.cfg.keyframe_interval.max(1))
     }
 
     /// Whether the last frame encoded was a key frame.
+    #[must_use]
     pub fn last_was_keyframe(&self) -> bool {
         self.last_key
     }
 
     /// The configuration.
+    #[must_use]
     pub fn config(&self) -> &Config {
         &self.cfg
     }
 
     /// The quantiser index the next frame will use.
+    #[must_use]
     pub fn quantizer(&self) -> u32 {
         self.q.round().clamp(1.0, 255.0) as u32
     }
@@ -1223,6 +1252,12 @@ impl Encoder {
     /// each frame that comes: a unit comes out up to a group and a few
     /// frames later than in software). [`Encoder::reconstruction`] and
     /// [`Encoder::last_was_keyframe`] are of the frame the unit shows.
+    ///
+    /// # Errors
+    /// [`Error::InvalidInput`] when the frame is not of the size, bit depth and
+    /// chroma format of the configuration, or the configuration has a bit depth
+    /// or colour description that cannot be coded; and, encoding on a
+    /// device (`gpu`), `Error::Device` when it fails or has failed.
     pub fn encode(&mut self, frame: &Frame) -> Result<Vec<u8>> {
         self.check(frame)?;
         #[cfg(feature = "gpu")]
@@ -1235,6 +1270,9 @@ impl Encoder {
     /// [`Self::encode`] of the samples of a frame as the configuration has
     /// them, packed as [`Frame::data`]. An encoder on a device does not
     /// copy them first.
+    ///
+    /// # Errors
+    /// As [`Self::encode`], the length of `data` being what is checked.
     pub fn encode_samples(&mut self, data: &[u8]) -> Result<Vec<u8>> {
         let cfg = &self.cfg;
         let (chroma, depth) = (cfg.chroma_format(), cfg.bit_depth);
@@ -1325,6 +1363,10 @@ impl Encoder {
     /// The temporal units of the frames the encoder still holds (alt-ref
     /// groups), one a call, in order; `None` once there are none. The
     /// encoder can take more frames afterwards.
+    ///
+    /// # Errors
+    /// Encoding on a device (`gpu`), `Error::Device` when it fails or has
+    /// failed.
     pub fn flush(&mut self) -> Result<Option<Vec<u8>>> {
         #[cfg(feature = "gpu")]
         {
@@ -1353,7 +1395,7 @@ impl Encoder {
     /// The frames of a group (up to 32: the order hints of a group's
     /// frames stay within half their range of each other).
     fn group_len(&self) -> u64 {
-        self.cfg.altref.min(32) as u64
+        u64::from(self.cfg.altref.min(32))
     }
 
     /// The next ready temporal unit, its reconstruction and key flag made
@@ -1376,7 +1418,7 @@ impl Encoder {
                 // frame and the group spend their share.
                 let mut g = 0;
                 if self.rc.is_some() {
-                    let interval = self.cfg.keyframe_interval.max(1) as u64;
+                    let interval = u64::from(self.cfg.keyframe_interval.max(1));
                     g = self.group_len().min(interval.saturating_sub(1).max(1)) as usize;
                     if let Some(k) = self.queue.iter().skip(1).position(|q| q.1) {
                         g = g.min(k);
@@ -1428,7 +1470,7 @@ impl Encoder {
             }
             // The group: up to the alt-ref interval, not past the next key
             // frame (held, or not yet taken).
-            let interval = self.cfg.keyframe_interval.max(1) as u64;
+            let interval = u64::from(self.cfg.keyframe_interval.max(1));
             let mut g =
                 self.group_len()
                     .min(interval.saturating_sub(self.since_key).max(1)) as usize;
@@ -1535,7 +1577,7 @@ impl Encoder {
                     }
                 }
                 gop::Step::Show { idx } => {
-                    let (obu, recon) = self.show_existing(base + idx as u64 - 1)?;
+                    let (obu, recon) = self.show_existing(base + u64::from(idx) - 1)?;
                     let tu = self.temporal_unit(false, &hidden, &obu);
                     hidden.clear();
                     self.ready.push_back((tu, recon, false));
@@ -1552,7 +1594,7 @@ impl Encoder {
     /// clip's last frames): their complexities measured in display order,
     /// then the quantiser.
     fn plan_group(&mut self, g: usize, key: bool, last: bool) {
-        let off = key as usize;
+        let off = usize::from(key);
         let planes: Vec<_> = (0..g + off)
             .map(|i| lookahead::Plane::new(&self.queue[i].0))
             .collect();
@@ -1688,7 +1730,7 @@ impl Encoder {
         if key {
             write_obu(&mut out, OBU_SEQUENCE_HEADER, &self.seq.write());
             if let Some(c) = &self.cfg.hdr.content_light {
-                write_obu(&mut out, OBU_METADATA, &crate::obu::write_hdr_cll(c));
+                write_obu(&mut out, OBU_METADATA, &crate::obu::write_hdr_cll(*c));
             }
             if let Some(m) = &self.cfg.hdr.mastering_display {
                 write_obu(&mut out, OBU_METADATA, &crate::obu::write_hdr_mdcv(m));
@@ -1804,7 +1846,7 @@ impl Encoder {
                 },
                 shown,
             );
-            self.q = rc.base_q as f64;
+            self.q = f64::from(rc.base_q);
         }
         Ok((obus, recon))
     }
@@ -1987,8 +2029,9 @@ impl Encoder {
                     .iter()
                     .map(|&qi| {
                         (
-                            tools.satd_lambda as f64 / 100.0 * AC_QLOOKUP[bdi][qi as usize] as f64,
-                            rd_lambda(&self.cfg, qi as u32),
+                            f64::from(tools.satd_lambda) / 100.0
+                                * f64::from(AC_QLOOKUP[bdi][qi as usize]),
+                            rd_lambda(&self.cfg, u32::from(qi)),
                         )
                     })
                     .collect();
@@ -2181,7 +2224,7 @@ impl Encoder {
         let lf = self
             .cfg
             .loop_filter
-            .unwrap_or_else(|| ((qidx as f64) * 0.18 + 2.0).min(40.0) as u32);
+            .unwrap_or_else(|| (f64::from(qidx) * 0.18 + 2.0).min(40.0) as u32);
         let chroma_lf = if lf != 0 { lf / 2 + 1 } else { 0 };
         // Compound prediction where the speed has it, and in a group
         // wherever a frame has a reference on each side.
@@ -2318,8 +2361,8 @@ impl Encoder {
             let mut enc = self.enc_ctx(p, src, stride);
             if let Some(rp) = replay.as_mut() {
                 enc.rdo.replay = std::mem::take(&mut rp.logs[t]).into();
-                enc.cdef_table = rp.cdef.clone();
-                enc.lr_plan = rp.lr.clone();
+                enc.cdef_table.clone_from(&rp.cdef);
+                enc.lr_plan.clone_from(&rp.lr);
             }
             jobs.push(std::sync::Mutex::new(Some(enc)));
         }
@@ -2384,13 +2427,13 @@ impl Encoder {
     ) -> Box<tile::EncCtx> {
         let bdi = ((self.cfg.bit_depth - 8) >> 1) as usize;
         let qstep =
-            AC_QLOOKUP[bdi][p.qidx as usize] as f64 / (1 << (self.cfg.bit_depth - 8)) as f64;
-        let scale = (1 << (self.cfg.bit_depth - 8)) as f64;
+            f64::from(AC_QLOOKUP[bdi][p.qidx as usize]) / f64::from(1 << (self.cfg.bit_depth - 8));
+        let scale = f64::from(1 << (self.cfg.bit_depth - 8));
         Box::new(tile::EncCtx {
             src: src.clone(),
             stride: stride.to_vec(),
             coefs: Box::new([0; 1024]),
-            lambda: self.cfg.tools.satd_lambda as f64 / 100.0 * qstep * scale,
+            lambda: f64::from(self.cfg.tools.satd_lambda) / 100.0 * qstep * scale,
             rd_lambda: rd_lambda(&self.cfg, p.qidx),
             refs: p.search_refs.clone(),
             search_range: self.cfg.search_range,
@@ -2415,7 +2458,7 @@ impl Encoder {
                 },
                 ..self.cfg.tools
             },
-            rdo: Default::default(),
+            rdo: rdo::Rdo::default(),
             res: Vec::new(),
             fc: Vec::new(),
             cdef_table: None,
@@ -2426,7 +2469,7 @@ impl Encoder {
             ibc: p.ibc.clone(),
             probing: false,
             tx_states: Default::default(),
-            pred: Default::default(),
+            pred: tile::PredCache::default(),
             #[cfg(feature = "gpu")]
             device: p.device.clone(),
         })
@@ -2481,9 +2524,14 @@ impl Encoder {
             seq.order_hint_bits,
             (p.order_hint & ((1 << seq.order_hint_bits) - 1)) as u32,
         );
-        if !key {
+        if key {
+            w.flag(false); // render_and_frame_size_different
+            if p.screen_content {
+                w.flag(p.intrabc); // allow_intrabc
+            }
+        } else {
             w.f(3, 0); // primary_ref_frame: LAST_FRAME
-            w.f(8, p.refresh as u32); // refresh_frame_flags
+            w.f(8, u32::from(p.refresh)); // refresh_frame_flags
             w.flag(false); // frame_refs_short_signaling
             for &s in &p.ref_slots {
                 w.f(3, s as u32); // ref_frame_idx
@@ -2508,11 +2556,6 @@ impl Encoder {
             w.flag(tools.obmc || tools.warped_motion); // is_motion_mode_switchable
             if seq.enable_ref_frame_mvs {
                 w.flag(true); // use_ref_frame_mvs
-            }
-        } else {
-            w.flag(false); // render_and_frame_size_different
-            if p.screen_content {
-                w.flag(p.intrabc); // allow_intrabc
             }
         }
         w.flag(false); // disable_frame_end_update_cdf
@@ -2608,7 +2651,7 @@ impl Encoder {
             }
             if uses_lr {
                 // Units of 64 samples, 128 above 720p.
-                let big = self.cfg.width as u64 * self.cfg.height as u64 > 1280 * 720;
+                let big = u64::from(self.cfg.width) * u64::from(self.cfg.height) > 1280 * 720;
                 w.flag(big); // lr_unit_shift
                 if big {
                     w.flag(false); // lr_unit_extra_shift
@@ -2843,7 +2886,7 @@ fn frame_qidx(
         Role::Inter if golden => return q.saturating_sub(golden_boost(q)).max(1),
         Role::Inter => return q,
         Role::Group { layer, depth, .. } => {
-            ALTREF_Q + (TOP_Q - ALTREF_Q) * layer as f64 / depth.max(1) as f64
+            ALTREF_Q + (TOP_Q - ALTREF_Q) * f64::from(layer) / f64::from(depth.max(1))
         }
     };
     scaled_qidx(q, log2, bit_depth)
@@ -2870,17 +2913,17 @@ const LUMA_DC_Q: f64 = 0.5;
 /// step of `q`.
 fn scaled_qidx(q: u32, log2: f64, bit_depth: u32) -> u32 {
     // (A plan past 255: see `rc::MAX_GROUP_Q`.)
-    let log2 = log2 + q.saturating_sub(255) as f64 / 32.0;
+    let log2 = log2 + f64::from(q.saturating_sub(255)) / 32.0;
     let q = q.min(255);
     if log2 == 0.0 {
         return q;
     }
     let t = &AC_QLOOKUP[((bit_depth - 8) >> 1) as usize];
-    let goal = (t[q.clamp(1, 255) as usize] as f64 * log2.exp2()).ln();
+    let goal = (f64::from(t[q.clamp(1, 255) as usize]) * log2.exp2()).ln();
     (1..=255u32)
         .min_by(|&a, &b| {
-            let da = ((t[a as usize] as f64).ln() - goal).abs();
-            let db = ((t[b as usize] as f64).ln() - goal).abs();
+            let da = (f64::from(t[a as usize]).ln() - goal).abs();
+            let db = (f64::from(t[b as usize]).ln() - goal).abs();
             da.total_cmp(&db)
         })
         .unwrap_or(q)
@@ -2919,8 +2962,8 @@ fn golden_boost(qidx: u32) -> u32 {
 /// The rate-distortion Lagrange multiplier at quantiser `qidx`.
 fn rd_lambda(cfg: &Config, qidx: u32) -> f64 {
     let bdi = ((cfg.bit_depth - 8) >> 1) as usize;
-    let qstep = AC_QLOOKUP[bdi][qidx as usize] as f64 / (1 << (cfg.bit_depth - 8)) as f64;
-    let scale = (1 << (cfg.bit_depth - 8)) as f64;
+    let qstep = f64::from(AC_QLOOKUP[bdi][qidx as usize]) / f64::from(1 << (cfg.bit_depth - 8));
+    let scale = f64::from(1 << (cfg.bit_depth - 8));
     let step = qstep * scale / 8.0;
     rd_lambda_factor() * step * step
 }
@@ -2939,7 +2982,7 @@ fn search_lf(
     let mut best = [(u64::MAX, 0u32); 3];
     let planes = f.num_planes;
     for scale in [0.0, 0.5, 0.75, 1.0, 1.25, 1.5] {
-        let lv = |l: u32| ((l as f64 * scale).round() as u32).min(63);
+        let lv = |l: u32| ((f64::from(l) * scale).round() as u32).min(63);
         let levels = [lv(start[0]), lv(start[1]), lv(start[2]), lv(start[3])];
         f.hdr.loop_filter_level = levels.map(|l| l as i32);
         if levels[0] != 0 || levels[1] != 0 {

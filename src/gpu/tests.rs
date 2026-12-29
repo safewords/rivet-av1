@@ -244,12 +244,12 @@ fn a_device_that_fails_is_an_error_from_then_on() {
         made.clone(),
     )));
     for (u, want) in units.iter().zip(&want) {
-        assert!(dec.decode_all(u).unwrap() == *want);
+        assert!(dec.decode_all(u).unwrap() == *want, "other frames");
     }
     let calls = made.load(Ordering::Relaxed);
     assert!(calls > 25, "{calls}");
     for conceal in [false, true] {
-        for n in 0..calls + 1 {
+        for n in 0..=calls {
             let mut dec = Decoder::new();
             dec.set_concealment(conceal);
             dec.set_device(Box::new(Failing(HostDevice::new(1), n, made.clone())));
@@ -258,7 +258,7 @@ fn a_device_that_fails_is_an_error_from_then_on() {
                 match dec.decode_all(u) {
                     Ok(f) => {
                         assert!(!failed, "a frame after the device failed");
-                        assert!(f == *want);
+                        assert!(f == *want, "other frames");
                     }
                     Err(Error::Device(_)) => failed = true,
                     Err(e) => panic!("{e}"),
@@ -266,7 +266,10 @@ fn a_device_that_fails_is_an_error_from_then_on() {
             }
             assert_eq!(failed, n < calls, "call {n}");
             dec.set_device(Box::new(HostDevice::new(1)));
-            assert!(dec.decode_all(&units[0]).unwrap() == want[0]);
+            assert!(
+                dec.decode_all(&units[0]).unwrap() == want[0],
+                "other frames"
+            );
         }
     }
 }

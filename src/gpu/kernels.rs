@@ -18,9 +18,14 @@
 #[path = "kernels/tables.rs"]
 pub(crate) mod tables;
 
-use tables::*;
 pub(crate) use tables::{
     CDEF_DIRECTIONS, CDEF_PRI_TAPS, CDEF_UV_DIR, DR_INTRA_DERIVATIVE, SUBPEL_FILTERS,
+};
+use tables::{
+    CDEF_SEC_TAPS, COS128_LOOKUP, DIV_TABLE, II_WEIGHTS_1D, INTRA_EDGE_KERNEL, INTRA_FILTER_TAPS,
+    OBMC_MASK_2, OBMC_MASK_4, OBMC_MASK_8, OBMC_MASK_16, OBMC_MASK_32, SGR_PARAMS,
+    SM_WEIGHTS_TX_4X4, SM_WEIGHTS_TX_8X8, SM_WEIGHTS_TX_16X16, SM_WEIGHTS_TX_32X32,
+    SM_WEIGHTS_TX_64X64, TRANSFORM_ROW_SHIFT, UPSCALE_FILTER, WARPED_FILTERS,
 };
 
 /// A command and a part of it: what one item of a launch works on.
@@ -184,6 +189,10 @@ pub struct Intra {
 /// A transform block's coefficients and where its residual goes.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
+#[allow(
+    clippy::struct_field_names,
+    reason = "`tx_sz` and `tx_type` are the specification's `txSz` and `txType`"
+)]
 pub struct Tx {
     /// The first of `rows * cols` dequantised coefficients in `coefs`.
     pub coef: u32,
@@ -459,8 +468,8 @@ impl Line<'_> {
     /// The butterfly rotation `B( a, b, angle, flip )`.
     #[inline(always)]
     fn b(&mut self, a: usize, b: usize, angle: i32, flip: bool) {
-        let (ta, tb) = (self.t[a] as i64, self.t[b] as i64);
-        let (c, s) = (cos128(angle) as i64, cos128(angle - 64) as i64);
+        let (ta, tb) = (i64::from(self.t[a]), i64::from(self.t[b]));
+        let (c, s) = (i64::from(cos128(angle)), i64::from(cos128(angle - 64)));
         let x = round12(ta * c - tb * s);
         let y = round12(ta * s + tb * c);
         let (x, y) = if flip { (y, x) } else { (x, y) };
@@ -699,10 +708,10 @@ impl Line<'_> {
     #[inline(always)]
     fn adst4(&mut self) {
         let t = [
-            self.t[0] as i64,
-            self.t[1] as i64,
-            self.t[2] as i64,
-            self.t[3] as i64,
+            i64::from(self.t[0]),
+            i64::from(self.t[1]),
+            i64::from(self.t[2]),
+            i64::from(self.t[3]),
         ];
         let s0 = 1321 * t[0] + 3803 * t[2] + 2482 * t[3];
         let s1 = 2482 * t[0] - 1321 * t[2] - 3803 * t[3];
@@ -778,9 +787,9 @@ impl Line<'_> {
     fn identity(&mut self, n: u32) {
         for v in self.t.iter_mut().take(1 << n) {
             *v = match n {
-                2 => round12(*v as i64 * 5793),
+                2 => round12(i64::from(*v) * 5793),
                 3 => v.wrapping_mul(2),
-                4 => round12(*v as i64 * 11586),
+                4 => round12(i64::from(*v) * 11586),
                 _ => v.wrapping_mul(4),
             };
         }
@@ -814,6 +823,10 @@ pub(crate) const KIND_IDENTITY: u32 = 2;
 /// Which 1D transforms `tx_type` is made of, rows and columns; the types
 /// are the specification's, in its order (`DCT_DCT`, `ADST_DCT`, ...).
 #[inline(always)]
+#[allow(
+    clippy::match_same_arms,
+    reason = "an arm for each type, in the specification's order"
+)]
 pub(crate) fn kinds(tx_type: u8) -> (u32, u32) {
     const D: u32 = KIND_DCT;
     const A: u32 = KIND_ADST;
@@ -892,9 +905,9 @@ pub unsafe fn av1_tx_rows(p: &Picture, item: u32) {
     // SAFETY: the item and its command are in the arrays.
     let (tx, first) = unsafe {
         let piece = load(p.row_items, item);
-        (load(p.txs, piece.cmd), piece.y as u32 * TX_LINES)
+        (load(p.txs, piece.cmd), u32::from(piece.y) * TX_LINES)
     };
-    let (n, w) = (tx.log2w as u32, 1u32 << tx.log2w);
+    let (n, w) = (u32::from(tx.log2w), 1u32 << tx.log2w);
     let lossless = tx.lossless != 0;
     let (kind, _) = kinds(tx.tx_type);
     let (_, flip) = flips(tx.tx_type);
@@ -904,7 +917,7 @@ pub unsafe fn av1_tx_rows(p: &Picture, item: u32) {
         get(&TRANSFORM_ROW_SHIFT, tx.tx_sz as usize) as u32
     };
     let rect = tx.log2w.abs_diff(tx.log2h) == 1;
-    let (rows, cols) = (tx.rows as u32, tx.cols as u32);
+    let (rows, cols) = (u32::from(tx.rows), u32::from(tx.cols));
     let last = rows.min(first + TX_LINES);
     let mut i = first;
     while i < last {
@@ -913,7 +926,11 @@ pub unsafe fn av1_tx_rows(p: &Picture, item: u32) {
         while j < cols {
             // SAFETY: a coefficient of the block.
             let v = unsafe { load(p.coefs, tx.coef + i * cols + j) };
-            *at_mut(&mut t, j as usize) = if rect { round12(v as i64 * 2896) } else { v };
+            *at_mut(&mut t, j as usize) = if rect {
+                round12(i64::from(v) * 2896)
+            } else {
+                v
+            };
             j += 1;
         }
         if lossless {
@@ -950,9 +967,9 @@ pub unsafe fn av1_tx_columns(p: &Picture, item: u32) {
     // SAFETY: the item and its command are in the arrays.
     let (tx, first) = unsafe {
         let piece = load(p.column_items, item);
-        (load(p.txs, piece.cmd), piece.x as u32 * TX_LINES)
+        (load(p.txs, piece.cmd), u32::from(piece.x) * TX_LINES)
     };
-    let (n, w, h) = (tx.log2h as u32, 1u32 << tx.log2w, 1u32 << tx.log2h);
+    let (n, w, h) = (u32::from(tx.log2h), 1u32 << tx.log2w, 1u32 << tx.log2h);
     let lossless = tx.lossless != 0;
     let (_, kind) = kinds(tx.tx_type);
     let (flip, _) = flips(tx.tx_type);
@@ -964,7 +981,7 @@ pub unsafe fn av1_tx_columns(p: &Picture, item: u32) {
     while j < last {
         let mut t = [0i32; 64];
         let mut i = 0;
-        while i < tx.rows as u32 {
+        while i < u32::from(tx.rows) {
             // SAFETY: a value the row transforms wrote.
             *at_mut(&mut t, i as usize) =
                 unsafe { load(p.residual, tx.residual + i * w + j) }.clip(lo, hi);
@@ -1005,18 +1022,21 @@ pub unsafe fn av1_add(p: &Picture, item: u32) {
         (load(p.adds, piece.cmd), piece)
     };
     let (w, h) = (1u32 << a.log2w, 1u32 << a.log2h);
-    let (x0, y0) = (piece.x as u32 * INTRA_PIECE, piece.y as u32 * INTRA_PIECE);
+    let (x0, y0) = (
+        u32::from(piece.x) * INTRA_PIECE,
+        u32::from(piece.y) * INTRA_PIECE,
+    );
     let max = p.max();
     let mut y = y0;
     while y < h.min(y0 + INTRA_PIECE) {
-        let row = p.at(a.plane.min(2) as usize, a.x as u32, a.y as u32 + y);
+        let row = p.at(a.plane.min(2) as usize, u32::from(a.x), u32::from(a.y) + y);
         let mut x = x0;
         while x < w.min(x0 + INTRA_PIECE) {
             // SAFETY: the block's own samples, inside the plane.
             unsafe {
                 let r = load(p.residual, a.residual + y * w + x);
                 let o = row.add(x as usize);
-                *o = (*o as i32).wrapping_add(r).clip(0, max) as u16;
+                *o = i32::from(*o).wrapping_add(r).clip(0, max) as u16;
             }
             x += 1;
         }
@@ -1069,10 +1089,10 @@ pub(crate) unsafe fn predict(
         let warp = unsafe { load(p.warps, from.x as u32) };
         let (sub_x, sub_y) = p.sub(plane);
         let wp = &warp.params;
-        let src_x = ((bx + x + 4) << sub_x) as i64;
-        let src_y = ((by + y + 4) << sub_y) as i64;
-        let dst_x = wp[2] as i64 * src_x + wp[3] as i64 * src_y + wp[0] as i64;
-        let dst_y = wp[4] as i64 * src_x + wp[5] as i64 * src_y + wp[1] as i64;
+        let src_x = i64::from((bx + x + 4) << sub_x);
+        let src_y = i64::from((by + y + 4) << sub_y);
+        let dst_x = i64::from(wp[2]) * src_x + i64::from(wp[3]) * src_y + i64::from(wp[0]);
+        let dst_y = i64::from(wp[4]) * src_x + i64::from(wp[5]) * src_y + i64::from(wp[1]);
         let (x4, y4) = (dst_x >> sub_x, dst_y >> sub_y);
         let (ix4, sx4) = ((x4 >> 16) as i32, (x4 & 0xFFFF) as i32);
         let (iy4, sy4) = ((y4 >> 16) as i32, (y4 & 0xFFFF) as i32);
@@ -1090,7 +1110,7 @@ pub(crate) unsafe fn predict(
                 while t < 8 {
                     let xx = (ix4 + c - 7 + t).clip(0, last_x);
                     // SAFETY: a sample of the row.
-                    s += get(f, t as usize) * unsafe { *row.add(xx as usize) } as i32;
+                    s += get(f, t as usize) * i32::from(unsafe { *row.add(xx as usize) });
                     t += 1;
                 }
                 *at_mut(&mut mid, (i * 8 + c) as usize) = round2(s, round0);
@@ -1146,7 +1166,7 @@ pub(crate) unsafe fn predict(
                 if tap != 0 {
                     let xx = (base + t).clip(0, last_x);
                     // SAFETY: a sample of the row.
-                    s += tap * unsafe { *row.add(xx as usize) } as i32;
+                    s += tap * i32::from(unsafe { *row.add(xx as usize) });
                 }
                 t += 1;
             }
@@ -1185,7 +1205,7 @@ pub(crate) unsafe fn predict(
 #[inline(always)]
 unsafe fn mask_at(mask: *const u8, stride: u32, sub: (u32, u32), x: u32, y: u32) -> i32 {
     // SAFETY: the caller's.
-    let m = |x: u32, y: u32| unsafe { load(mask, y * stride + x) } as i32;
+    let m = |x: u32, y: u32| i32::from(unsafe { load(mask, y * stride + x) });
     match sub {
         (0, _) => m(x, y),
         (_, 0) => round2(m(2 * x, y) + m(2 * x + 1, y), 1),
@@ -1221,10 +1241,13 @@ pub unsafe fn av1_inter(p: &Picture, item: u32) {
     };
     let plane = b.plane.min(2) as usize;
     let sub = p.sub(plane);
-    let (x, y) = (piece.x as u32 * INTER_PIECE, piece.y as u32 * INTER_PIECE);
-    let (bw, bh) = (b.w as u32, b.h as u32);
+    let (x, y) = (
+        u32::from(piece.x) * INTER_PIECE,
+        u32::from(piece.y) * INTER_PIECE,
+    );
+    let (bw, bh) = (u32::from(b.w), u32::from(b.h));
     let (w, h) = (INTER_PIECE.min(bw - x), INTER_PIECE.min(bh - y));
-    let at = [b.x as u32, b.y as u32];
+    let at = [u32::from(b.x), u32::from(b.y)];
     let max = p.max();
     let compound = matches!(
         b.kind,
@@ -1253,7 +1276,7 @@ pub unsafe fn av1_inter(p: &Picture, item: u32) {
         (_, 12) => 2,
         _ => 4,
     };
-    let stride = b.mask_stride as u32;
+    let stride = u32::from(b.mask_stride);
     let mut i = 0;
     while i < h {
         let mut j = 0;
@@ -1263,7 +1286,7 @@ pub unsafe fn av1_inter(p: &Picture, item: u32) {
             let v = match b.kind {
                 INTER_SINGLE => p0,
                 INTER_AVERAGE => round2(p0 + p1, 1 + post),
-                INTER_DISTANCE => round2(p0 * b.w0 as i32 + p1 * b.w1 as i32, 4 + post),
+                INTER_DISTANCE => round2(p0 * i32::from(b.w0) + p1 * i32::from(b.w1), 4 + post),
                 INTER_WEDGE | INTER_DIFF => {
                     let m = if b.kind == INTER_WEDGE {
                         // SAFETY: the block's mask among the wedges.
@@ -1309,7 +1332,7 @@ pub unsafe fn av1_inter(p: &Picture, item: u32) {
                         }
                     };
                     // SAFETY: the block's own sample, inside the plane.
-                    let intra = unsafe { *p.at(plane, at[0] + x + j, at[1] + y + i) } as i32;
+                    let intra = i32::from(unsafe { *p.at(plane, at[0] + x + j, at[1] + y + i) });
                     round2(m * intra + (64 - m) * p0.clip(0, max), 6)
                 }
             };
@@ -1324,10 +1347,10 @@ pub unsafe fn av1_inter(p: &Picture, item: u32) {
         // SAFETY: one of the block's overlaps.
         let ov = unsafe { load(p.overlaps, b.first_overlap + o) };
         o += 1;
-        let (ox, oy) = (ov.x as u32, ov.y as u32);
+        let (ox, oy) = (u32::from(ov.x), u32::from(ov.y));
         let (px, py) = (at[0] + x, at[1] + y);
-        let (x0, x1) = (px.max(ox), (px + w).min(ox + ov.w as u32));
-        let (y0, y1) = (py.max(oy), (py + h).min(oy + ov.h as u32));
+        let (x0, x1) = (px.max(ox), (px + w).min(ox + u32::from(ov.w)));
+        let (y0, y1) = (py.max(oy), (py + h).min(oy + u32::from(ov.h)));
         if x0 >= x1 || y0 >= y1 {
             continue;
         }
@@ -1339,9 +1362,9 @@ pub unsafe fn av1_inter(p: &Picture, item: u32) {
             let mut j = 0;
             while j < x1 - x0 {
                 let m = if ov.pass == 0 {
-                    obmc_mask(ov.h as u32, part[1] + i)
+                    obmc_mask(u32::from(ov.h), part[1] + i)
                 } else {
-                    obmc_mask(ov.w as u32, part[0] + j)
+                    obmc_mask(u32::from(ov.w), part[0] + j)
                 };
                 let k = ((y0 - py + i) * 8 + x0 - px + j) as usize;
                 let other = get(&second, (i * 8 + j) as usize).clip(0, max);
@@ -1382,11 +1405,11 @@ fn filter_edge(e: &mut EdgeRow, size: usize, strength: usize) {
     }
     let kernel = of(&INTRA_EDGE_KERNEL, strength - 1);
     // The unfiltered values the kernel still reaches back to.
-    let mut before = [get(e, EDGE_OFF - 1) as i32; 2];
-    let last = get(e, EDGE_OFF + size - 2) as i32;
+    let mut before = [i32::from(get(e, EDGE_OFF - 1)); 2];
+    let last = i32::from(get(e, EDGE_OFF + size - 2));
     let at = |e: &EdgeRow, i: usize| {
         if i < size {
-            get(e, EDGE_OFF + i - 1) as i32
+            i32::from(get(e, EDGE_OFF + i - 1))
         } else {
             last
         }
@@ -1407,11 +1430,11 @@ fn filter_edge(e: &mut EdgeRow, size: usize, strength: usize) {
 #[inline(never)]
 fn upsample_edge(e: &mut EdgeRow, size: usize, max: i32) {
     let mut dup = [0i32; 20];
-    *at_mut(&mut dup, 0) = get(e, EDGE_OFF - 1) as i32;
+    *at_mut(&mut dup, 0) = i32::from(get(e, EDGE_OFF - 1));
     for i in 0..=size {
-        *at_mut(&mut dup, i + 1) = get(e, EDGE_OFF + i - 1) as i32;
+        *at_mut(&mut dup, i + 1) = i32::from(get(e, EDGE_OFF + i - 1));
     }
-    *at_mut(&mut dup, size + 2) = get(e, EDGE_OFF + size - 1) as i32;
+    *at_mut(&mut dup, size + 2) = i32::from(get(e, EDGE_OFF + size - 1));
     *at_mut(e, EDGE_OFF - 2) = get(&dup, 0) as u16;
     for i in 0..size {
         let s = -get(&dup, i) + 9 * get(&dup, i + 1) + 9 * get(&dup, i + 2) - get(&dup, i + 3);
@@ -1446,9 +1469,12 @@ pub unsafe fn av1_intra(p: &Picture, item: u32) {
     let w = 1u32 << b.log2w;
     let whole = b.mode == INTRA_CFL;
     let size = if whole { 64 } else { INTRA_PIECE };
-    let (x0, y0) = (piece.x as u32 * INTRA_PIECE, piece.y as u32 * INTRA_PIECE);
+    let (x0, y0) = (
+        u32::from(piece.x) * INTRA_PIECE,
+        u32::from(piece.y) * INTRA_PIECE,
+    );
     let max = p.max();
-    let to = p.at(b.plane.min(2) as usize, b.x as u32, b.y as u32);
+    let to = p.at(b.plane.min(2) as usize, u32::from(b.x), u32::from(b.y));
     let stride = get(&p.stride, b.plane.min(2) as usize);
     // SAFETY: the block's own samples and residual.
     unsafe {
@@ -1477,7 +1503,7 @@ pub(crate) unsafe fn intra_piece(
     mut put: impl FnMut(u32, u32, i32),
 ) {
     let plane = b.plane.min(2) as usize;
-    let (bx, by) = (b.x as u32, b.y as u32);
+    let (bx, by) = (u32::from(b.x), u32::from(b.y));
     let (w, h) = (1u32 << b.log2w, 1u32 << b.log2h);
     let max = p.max();
     let have_left = b.flags & HAVE_LEFT != 0;
@@ -1507,7 +1533,7 @@ pub(crate) unsafe fn intra_piece(
     let mut i = 0;
     while i < na {
         *at_mut(&mut above, EDGE_OFF + i as usize) = if have_above {
-            px(bx + i.min(b.above as u32 - 1), by - 1)
+            px(bx + i.min(u32::from(b.above) - 1), by - 1)
         } else if have_left {
             px(bx - 1, by)
         } else {
@@ -1518,7 +1544,7 @@ pub(crate) unsafe fn intra_piece(
     let mut i = 0;
     while i < nl {
         *at_mut(&mut left, EDGE_OFF + i as usize) = if have_left {
-            px(bx - 1, by + i.min(b.left as u32 - 1))
+            px(bx - 1, by + i.min(u32::from(b.left) - 1))
         } else if have_above {
             px(bx, by - 1)
         } else {
@@ -1556,10 +1582,10 @@ pub(crate) unsafe fn intra_piece(
     if b.mode == INTRA_DC || b.mode == INTRA_CFL {
         let mut sum = 0i32;
         for v in above.iter().skip(EDGE_OFF).take(na as usize) {
-            sum += *v as i32;
+            sum += i32::from(*v);
         }
         for v in left.iter().skip(EDGE_OFF).take(nl as usize) {
-            sum += *v as i32;
+            sum += i32::from(*v);
         }
         let n = (na + nl) as i32;
         dc = if n == 0 {
@@ -1578,20 +1604,20 @@ pub(crate) unsafe fn intra_piece(
                 }
                 i += 1;
             }
-            average = round2(average, b.log2w as u32 + b.log2h as u32);
+            average = round2(average, u32::from(b.log2w) + u32::from(b.log2h));
         }
     }
 
-    let up_above = (b.flags & UPSAMPLE_ABOVE != 0) as u32;
-    let up_left = (b.flags & UPSAMPLE_LEFT != 0) as u32;
-    let angle = b.angle as i32;
+    let up_above = u32::from(b.flags & UPSAMPLE_ABOVE != 0);
+    let up_left = u32::from(b.flags & UPSAMPLE_LEFT != 0);
+    let angle = i32::from(b.angle);
     let (mut dx, mut dy) = (0, 0);
     if b.mode == INTRA_DIRECTIONAL {
         if angle > 90 && angle < 180 && w + h >= 24 && b.aux != 0 {
             // The filter corner process (7.11.2.7).
-            let s = get(&left, EDGE_OFF) as i32 * 5
-                + get(&above, EDGE_OFF - 1) as i32 * 6
-                + get(&above, EDGE_OFF) as i32 * 5;
+            let s = i32::from(get(&left, EDGE_OFF)) * 5
+                + i32::from(get(&above, EDGE_OFF - 1)) * 6
+                + i32::from(get(&above, EDGE_OFF)) * 5;
             let v = round2(s, 4) as u16;
             *at_mut(&mut left, EDGE_OFF - 1) = v;
             *at_mut(&mut above, EDGE_OFF - 1) = v;
@@ -1619,8 +1645,8 @@ pub(crate) unsafe fn intra_piece(
             _ => 0,
         };
     }
-    let a = |i: i32| get(&above, (EDGE_OFF as i32 + i) as usize) as i32;
-    let l = |i: i32| get(&left, (EDGE_OFF as i32 + i) as usize) as i32;
+    let a = |i: i32| i32::from(get(&above, (EDGE_OFF as i32 + i) as usize));
+    let l = |i: i32| i32::from(get(&left, (EDGE_OFF as i32 + i) as usize));
 
     let (x1, y1) = (w.min(x1), h.min(y1));
     let mut y = y0;
@@ -1634,15 +1660,19 @@ pub(crate) unsafe fn intra_piece(
                 INTRA_CFL => {
                     // SAFETY: the luma of the block, which is final.
                     let l = unsafe { luma_at(p, b, x, y) };
-                    (dc + round2signed(b.alpha as i32 * (l - average), 6)).clip(0, max)
+                    (dc + round2signed(i32::from(b.alpha) * (l - average), 6)).clip(0, max)
                 }
+                #[allow(
+                    clippy::cast_ptr_alignment,
+                    reason = "at an even place: colours and maps, all of even sizes, are what comes before"
+                )]
                 INTRA_PALETTE => {
                     // SAFETY: the palette's colours and map.
                     unsafe {
                         let data = p.data.add(b.data as usize);
-                        let at = (b.py as u32 + y) * b.aux as u32 + b.px as u32 + x;
+                        let at = (u32::from(b.py) + y) * u32::from(b.aux) + u32::from(b.px) + x;
                         let k = *data.add(16 + at as usize) as usize;
-                        *data.cast::<u16>().add(k) as i32
+                        i32::from(*data.cast::<u16>().add(k))
                     }
                 }
                 INTRA_SMOOTH => {
@@ -1732,15 +1762,15 @@ pub(crate) unsafe fn intra_piece(
 #[inline(always)]
 pub(crate) unsafe fn luma_at(p: &Picture, b: &Intra, x: u32, y: u32) -> i32 {
     let (sx, sy) = (p.ssx, p.ssy);
-    let lx = ((b.x as u32 + x) << sx).min(b.px as u32 - (1 << sx));
-    let ly = ((b.y as u32 + y) << sy).min(b.py as u32 - (1 << sy));
+    let lx = ((u32::from(b.x) + x) << sx).min(u32::from(b.px) - (1 << sx));
+    let ly = ((u32::from(b.y) + y) << sy).min(u32::from(b.py) - (1 << sy));
     let mut t = 0;
     let mut i = 0;
     while i <= sy {
         let mut j = 0;
         while j <= sx {
             // SAFETY: the caller's.
-            t += unsafe { *p.at(0, lx + j, ly + i) } as i32;
+            t += i32::from(unsafe { *p.at(0, lx + j, ly + i) });
             j += 1;
         }
         i += 1;
@@ -1756,11 +1786,11 @@ pub(crate) unsafe fn luma_at(p: &Picture, b: &Intra, x: u32, y: u32) -> i32 {
 #[inline(never)]
 unsafe fn filter_intra(p: &Picture, b: &Intra, above: &EdgeRow, left: &EdgeRow) {
     let (w, h) = (1u32 << b.log2w, 1u32 << b.log2h);
-    let (plane, bx, by) = (b.plane.min(2) as usize, b.x as u32, b.y as u32);
+    let (plane, bx, by) = (b.plane.min(2) as usize, u32::from(b.x), u32::from(b.y));
     let max = p.max();
     let taps = of(&INTRA_FILTER_TAPS, b.aux as usize);
     // SAFETY: (of the calls) a sample of the block already predicted.
-    let done = |x: u32, y: u32| unsafe { *p.at(plane, bx + x, by + y) } as i32;
+    let done = |x: u32, y: u32| i32::from(unsafe { *p.at(plane, bx + x, by + y) });
     let mut y = 0;
     while y < h {
         let mut x = 0;
@@ -1770,14 +1800,14 @@ unsafe fn filter_intra(p: &Picture, b: &Intra, above: &EdgeRow, left: &EdgeRow) 
                 let k = i as u32;
                 *v = if i < 5 {
                     if y == 0 {
-                        get(above, EDGE_OFF + (x + k) as usize - 1) as i32
+                        i32::from(get(above, EDGE_OFF + (x + k) as usize - 1))
                     } else if x == 0 && i == 0 {
-                        get(left, EDGE_OFF + y as usize - 1) as i32
+                        i32::from(get(left, EDGE_OFF + y as usize - 1))
                     } else {
                         done(x + k - 1, y - 1)
                     }
                 } else if x == 0 {
-                    get(left, EDGE_OFF + (y + k) as usize - 5) as i32
+                    i32::from(get(left, EDGE_OFF + (y + k) as usize - 5))
                 } else {
                     done(x - 1, y + k - 5)
                 };
@@ -1806,7 +1836,7 @@ unsafe fn filter_intra(p: &Picture, b: &Intra, above: &EdgeRow, left: &EdgeRow) 
         // SAFETY: a sample of the block and its residual.
         unsafe {
             let o = p.at(plane, bx + (i & (w - 1)), by + (i >> b.log2w));
-            *o = (*o as i32)
+            *o = i32::from(*o)
                 .wrapping_add(load(p.residual, b.residual + i))
                 .clip(0, max) as u16;
         }
@@ -1842,10 +1872,10 @@ pub(crate) unsafe fn deblock_edge(p: &Picture, e: &Edge) {
     } else {
         (stride, 1)
     };
-    let start = p.at(plane, e.x4 as u32 * 4, e.y4 as u32 * 4);
+    let start = p.at(plane, u32::from(e.x4) * 4, u32::from(e.y4) * 4);
     let sh = p.bit_depth - 8;
     // 7.14.4.
-    let lvl = e.level as i32;
+    let lvl = i32::from(e.level);
     let shift = match p.sharpness {
         5.. => 2,
         1.. => 1,
@@ -1876,7 +1906,7 @@ pub(crate) unsafe fn deblock_edge(p: &Picture, e: &Edge) {
         let mut i = -taps;
         while i < taps {
             // SAFETY: a sample of the two transform blocks of the edge.
-            *at_mut(&mut v, (7 + i) as usize) = unsafe { *at.offset(i * step) } as i32;
+            *at_mut(&mut v, (7 + i) as usize) = i32::from(unsafe { *at.offset(i * step) });
             i += 1;
         }
         // The filter mask process (7.14.6.2).
@@ -1964,7 +1994,7 @@ pub(crate) fn cdef_direction(p: &Picture, x0: u32, y0: u32) -> (usize, i32) {
         for j in 0..8usize {
             // SAFETY: a sample of the 8x8 block.
             let x = unsafe { *p.at(0, x0 + j as u32, y0 + i as u32) };
-            let x = (x as i32 >> (p.bit_depth - 8)) - 128;
+            let x = (i32::from(x) >> (p.bit_depth - 8)) - 128;
             partial[0][i + j] += x;
             partial[1][i + j / 2] += x;
             partial[2][i] += x;
@@ -2096,7 +2126,7 @@ pub(crate) fn cdef_plane(
         };
         (uv_pri, strengths[3], dir)
     };
-    let damping = damping + shift as i32 - (plane > 0) as i32;
+    let damping = damping + shift as i32 - i32::from(plane > 0);
     let adjust = |s: i32| {
         if s == 0 {
             0
@@ -2115,7 +2145,7 @@ pub(crate) fn cdef_plane(
         while j < w {
             let (px, py) = (x0 + j, y0 + i);
             // SAFETY: a sample of the block.
-            let x = unsafe { *p.at(plane, px, py) } as i32;
+            let x = i32::from(unsafe { *p.at(plane, px, py) });
             let (mut sum, mut lo, mut hi) = (0, x, x);
             // The CDEF filter process (7.15.3).
             let mut tap = |d: usize, k: usize, sign: i32, weight: i32, s: i32, adjust: i32| {
@@ -2123,7 +2153,7 @@ pub(crate) fn cdef_plane(
                 let (tx, ty) = (px as i32 + sign * dx, py as i32 + sign * dy);
                 if tx >= 0 && tx < xlim && ty >= 0 && ty < ylim {
                     // SAFETY: a sample of the frame.
-                    let v = unsafe { *p.at(plane, tx as u32, ty as u32) } as i32;
+                    let v = i32::from(unsafe { *p.at(plane, tx as u32, ty as u32) });
                     sum += weight * constrain(v - x, s, adjust);
                     lo = lo.min(v);
                     hi = hi.max(v);
@@ -2156,7 +2186,7 @@ pub(crate) fn cdef_plane(
                     }
                 }
             }
-            let v = (x + ((8 + sum - (sum < 0) as i32) >> 4)).clip(lo, hi);
+            let v = (x + ((8 + sum - i32::from(sum < 0)) >> 4)).clip(lo, hi);
             put(px, py, v);
             j += 1;
         }
@@ -2193,21 +2223,21 @@ pub unsafe fn av1_upscale(p: &Picture, item: u32) {
     let last = get(&p.mi_w, plane) as i32 - 1;
     let from = [get(&p.cdef, plane), get(&p.cur, plane)];
     let to = [get(&p.up_cdef, plane), get(&p.up_cur, plane)];
-    let both = 1 + (p.upscale_cur != 0) as usize;
+    let both = 1 + usize::from(p.upscale_cur != 0);
     for (from, to) in from.into_iter().zip(to).take(both) {
         let mut y = y0;
         while y < y1 {
             let mut x = x0;
             while x < x1 {
-                let at = get(&p.up_start, plane) as i64 - (1 << 14)
-                    + x as i64 * get(&p.up_step, plane) as i64;
+                let at = i64::from(get(&p.up_start, plane)) - (1 << 14)
+                    + i64::from(x) * i64::from(get(&p.up_step, plane));
                 let base = (at >> 14) as i32;
                 let f = &UPSCALE_FILTER[((at & 0x3FFF) >> 8) as usize];
                 let mut s = 0;
                 for (k, tap) in f.iter().enumerate() {
                     let sx = (base + k as i32 - 3).clip(0, last) as u32;
                     // SAFETY: a sample of the frame.
-                    s += tap * unsafe { load(from, y * get(&p.stride, plane) + sx) } as i32;
+                    s += tap * i32::from(unsafe { load(from, y * get(&p.stride, plane) + sx) });
                 }
                 // SAFETY: a sample of this piece.
                 unsafe {
@@ -2241,12 +2271,12 @@ pub unsafe fn av1_restore(p: &Picture, item: u32) {
     };
     let plane = u.plane.min(2) as usize;
     let (px, py) = (
-        piece.x as u32 * RESTORE_PIECE,
-        piece.y as u32 * RESTORE_PIECE,
+        u32::from(piece.x) * RESTORE_PIECE,
+        u32::from(piece.y) * RESTORE_PIECE,
     );
-    let w = RESTORE_PIECE.min(u.w as u32 - px) as usize;
-    let h = RESTORE_PIECE.min(u.h as u32 - py) as usize;
-    let (x0, y0) = (u.x as u32 + px, u.y as u32 + py);
+    let w = RESTORE_PIECE.min(u32::from(u.w) - px) as usize;
+    let h = RESTORE_PIECE.min(u32::from(u.h) - py) as usize;
+    let (x0, y0) = (u32::from(u.x) + px, u32::from(u.y) + py);
     let stride = get(&p.up_stride, plane);
     let max = p.max();
     let put = |i: usize, j: usize, v: i32| {
@@ -2264,7 +2294,7 @@ pub unsafe fn av1_restore(p: &Picture, item: u32) {
                         (y0 + i as u32) * stride + x0 + j as u32,
                     )
                 };
-                put(i, j, v as i32);
+                put(i, j, i32::from(v));
             }
         }
         return;
@@ -2309,7 +2339,7 @@ pub unsafe fn av1_restore(p: &Picture, item: u32) {
             for (j, o) in out.iter_mut().take(w).enumerate() {
                 let mut s = 0;
                 for (k, f) in fh.iter().enumerate() {
-                    s += f * get(row, j + k) as i32;
+                    s += f * i32::from(get(row, j + k));
                 }
                 *o = round2(s, round0).clip(-offset, limit - offset);
             }
@@ -2337,7 +2367,7 @@ pub unsafe fn av1_restore(p: &Picture, item: u32) {
     let w2 = 128 - w0 - w1;
     for i in 0..h {
         for j in 0..w {
-            let c = (get(of(&win, i + 3), j + 3) as i32) << 4;
+            let c = i32::from(get(of(&win, i + 3), j + 3)) << 4;
             let f0 = if params[0] != 0 {
                 get(&out[0], i * 8 + j)
             } else {
@@ -2368,7 +2398,8 @@ fn box_filter(
 ) {
     let r = get(params, pass * 2) as usize;
     let eps = get(params, pass * 2 + 1) as u32;
-    let n = ((2 * r + 1) * (2 * r + 1)) as u32;
+    let side = 2 * r + 1;
+    let n = (side * side) as u32;
     let n2e = (n * n * eps).max(1);
     let s = ((1 << 20) + n2e / 2) / n2e;
     let one_over_n = ((1 << 12) + n / 2) / n.max(1);
@@ -2383,10 +2414,10 @@ fn box_filter(
         }
         for j in 0..w + 2 {
             let (mut sq, mut sum) = (0u32, 0u32);
-            for k in 0..2 * r + 1 {
+            for k in 0..side {
                 let row = of(win, i + 2 - r + k);
-                for l in 0..2 * r + 1 {
-                    let v = get(row, j + 2 - r + l) as u32;
+                for l in 0..side {
+                    let v = u32::from(get(row, j + 2 - r + l));
                     sq += v * v;
                     sum += v;
                 }
@@ -2394,7 +2425,7 @@ fn box_filter(
             let round = |x: u32, n: u32| if n == 0 { x } else { (x + (1 << (n - 1))) >> n };
             let d = round(sum, shift);
             let q = (round(sq, 2 * shift) * n).saturating_sub(d * d);
-            let z = round2_64(q as i64 * s as i64, 20);
+            let z = round2_64(i64::from(q) * i64::from(s), 20);
             let a2 = if z >= 255 {
                 256
             } else if z == 0 {
@@ -2403,7 +2434,7 @@ fn box_filter(
                 let z = z as u32;
                 ((z << 8) + z / 2) / (z + 1).max(1)
             };
-            let b2 = (256 - a2) as i64 * sum as i64 * one_over_n as i64;
+            let b2 = i64::from(256 - a2) * i64::from(sum) * i64::from(one_over_n);
             *at_mut(at_mut(&mut a, i), j) = a2 as i32;
             *at_mut(at_mut(&mut b, i), j) = round2_64(b2, 12) as i32;
         }
@@ -2423,7 +2454,7 @@ fn box_filter(
                     w343(of(t, i)) + w444(of(t, i + 1)) + w343(of(t, i + 2))
                 }
             };
-            let v = weigh(&a) * get(of(win, i + 3), j + 3) as i32 + weigh(&b);
+            let v = weigh(&a) * i32::from(get(of(win, i + 3), j + 3)) + weigh(&b);
             *at_mut(out, i * 8 + j) = round2(v, if pass == 0 && odd { 8 } else { 9 });
         }
     }

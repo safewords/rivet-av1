@@ -12,7 +12,7 @@ use super::transform::{
     Lines, block_out, ending, forward_column, forward_row, inverse_column, inverse_row, keep_row,
     lines_of, part_levels, round_row,
 };
-use super::*;
+use super::{Cand, EncPicture, KIND_INTRA, MODES, TxInfo, UV_CFL, satd, satd4};
 
 /// `Mode_To_Angle`.
 pub(crate) const MODE_TO_ANGLE: [i16; 13] = [0, 90, 180, 45, 135, 113, 157, 203, 67, 0, 0, 0, 0];
@@ -39,6 +39,8 @@ pub(crate) fn intra_tx_type(t: &TxInfo, mode: u8) -> u8 {
 
 /// The intra edge filter strength selection process (7.11.2.9).
 pub(crate) fn edge_strength(size: i32, smooth: bool, delta: i32) -> u8 {
+    /// No difference of angles reaches this.
+    const NO: i32 = 1 << 16;
     let d = delta.abs();
     let pick = |a: i32, b: i32, c: i32| {
         if d >= c {
@@ -46,23 +48,22 @@ pub(crate) fn edge_strength(size: i32, smooth: bool, delta: i32) -> u8 {
         } else if d >= b {
             2
         } else {
-            (d >= a) as u8
+            u8::from(d >= a)
         }
     };
-    const NO: i32 = 1 << 16;
-    if !smooth {
+    if smooth {
+        match size {
+            ..=8 => pick(40, 64, NO),
+            9..=16 => pick(20, 48, NO),
+            17..=24 => pick(NO, NO, 4),
+            _ => 3,
+        }
+    } else {
         match size {
             ..=8 => pick(56, NO, NO),
             9..=16 => pick(40, NO, NO),
             17..=24 => pick(8, 16, 32),
             25..=32 => pick(0, 4, 32),
-            _ => 3,
-        }
-    } else {
-        match size {
-            ..=8 => pick(40, 64, NO),
-            9..=16 => pick(20, 48, NO),
-            17..=24 => pick(NO, NO, 4),
             _ => 3,
         }
     }
@@ -92,7 +93,7 @@ fn before([x, y]: [u32; 2], [ox, oy]: [u32; 2]) -> bool {
 #[inline(always)]
 unsafe fn tile_of(e: &EncPicture, ux: u32, uy: u32) -> [u32; 4] {
     // SAFETY: the unit's column and row are in the array.
-    let at = |i: u32| unsafe { load(e.tiles, i) } as u32;
+    let at = |i: u32| u32::from(unsafe { load(e.tiles, i) });
     let row = 2 * (e.gw + uy);
     [at(2 * ux), at(2 * ux + 1), at(row), at(row + 1)]
 }
@@ -117,7 +118,7 @@ pub(crate) unsafe fn intra_command(
     // SAFETY: the table, and the unit's tile.
     let (t, tile) = unsafe {
         (
-            &(*e.fixed).tx[(plane > 0) as usize][(level & 3) as usize],
+            &(*e.fixed).tx[usize::from(plane > 0)][(level & 3) as usize],
             tile_of(e, ux, uy),
         )
     };
@@ -153,7 +154,7 @@ pub(crate) unsafe fn intra_command(
     let (mut na, mut nl) = (w, h);
     let (max_x, max_y) = (get(&e.pic.mi_w, plane), get(&e.pic.mi_h, plane));
     if directional(mode) {
-        let angle = get(&MODE_TO_ANGLE, mode as usize) + delta as i16 * 3;
+        let angle = get(&MODE_TO_ANGLE, mode as usize) + i16::from(delta) * 3;
         c.mode = INTRA_DIRECTIONAL;
         c.angle = angle;
         (na, nl) = match angle {
@@ -166,7 +167,7 @@ pub(crate) unsafe fn intra_command(
         if angle != 90 && angle != 180 {
             c.aux = 1;
             let size = (w + h) as i32;
-            let angle = angle as i32;
+            let angle = i32::from(angle);
             if angle < 180 {
                 if above {
                     c.strength_above = edge_strength(size, smooth, angle - 90);
@@ -205,7 +206,7 @@ pub(crate) unsafe fn intra_command(
         c.left = nl.min(if below_left { 2 * h } else { h }.min(max_y - y)) as u8;
     }
     if mode == UV_CFL {
-        c.alpha = alpha as i16;
+        c.alpha = i16::from(alpha);
         c.px = ((ux + n) * 8) as u16;
         c.py = ((uy + n) * 8) as u16;
     }
@@ -231,31 +232,31 @@ struct Averages {
 unsafe fn roughly(e: &EncPicture, c: &Intra, s: &Averages, [x, y]: [i32; 2]) -> i32 {
     let p = &e.est;
     let plane = c.plane.min(2) as usize;
-    let (bx, by) = (c.x as i32, c.y as i32);
+    let (bx, by) = (i32::from(c.x), i32::from(c.y));
     let (w, h) = (1i32 << c.log2w, 1i32 << c.log2h);
     let (above, left) = (c.flags & HAVE_ABOVE != 0, c.flags & HAVE_LEFT != 0);
     let base = 1i32 << (p.bit_depth - 1);
     // SAFETY: (of the calls) a sample of the source beside the block.
-    let px = |x: i32, y: i32| unsafe { *p.at(plane, x as u32, y as u32) } as i32;
+    let px = |x: i32, y: i32| i32::from(unsafe { *p.at(plane, x as u32, y as u32) });
     let a = |i: i32| {
         if above {
             // (The corner is the one to the left.)
             let first = if left { -1 } else { 0 };
-            px(bx + i.min(c.above as i32 - 1).max(first), by - 1)
+            px(bx + i.min(i32::from(c.above) - 1).max(first), by - 1)
         } else if left {
             px(bx - 1, by)
         } else {
-            base - (i >= 0) as i32
+            base - i32::from(i >= 0)
         }
     };
     let l = |i: i32| {
         if left {
             let first = if above { -1 } else { 0 };
-            px(bx - 1, by + i.min(c.left as i32 - 1).max(first))
+            px(bx - 1, by + i.min(i32::from(c.left) - 1).max(first))
         } else if above {
             px(bx, by - 1)
         } else {
-            base + (i >= 0) as i32
+            base + i32::from(i >= 0)
         }
     };
     let mix = |s: i32, t: i32, at: i32| round2(s * (32 - at) + t * at, 5);
@@ -264,7 +265,7 @@ unsafe fn roughly(e: &EncPicture, c: &Intra, s: &Averages, [x, y]: [i32; 2]) -> 
         INTRA_CFL => {
             // SAFETY: the luma of the block.
             let v = unsafe { luma_at(p, c, x as u32, y as u32) } - s.luma;
-            let v = c.alpha as i32 * v;
+            let v = i32::from(c.alpha) * v;
             let v = if v < 0 { -round2(-v, 6) } else { round2(v, 6) };
             (s.dc + v).clip(0, p.max())
         }
@@ -280,7 +281,7 @@ unsafe fn roughly(e: &EncPicture, c: &Intra, s: &Averages, [x, y]: [i32; 2]) -> 
             if c.mode != INTRA_SMOOTH_V {
                 v += wx * l(y) + (256 - wx) * a(w - 1);
             }
-            round2(v, 8 + (c.mode == INTRA_SMOOTH) as u32)
+            round2(v, 8 + u32::from(c.mode == INTRA_SMOOTH))
         }
         INTRA_PAETH => {
             let (t, s, c) = (a(x), l(y), a(-1));
@@ -294,7 +295,7 @@ unsafe fn roughly(e: &EncPicture, c: &Intra, s: &Averages, [x, y]: [i32; 2]) -> 
             }
         }
         _ => {
-            let angle = c.angle as i32;
+            let angle = i32::from(c.angle);
             let step = |a: i32| get(&DR_INTRA_DERIVATIVE, a as usize);
             match angle {
                 90 => a(x),
@@ -335,20 +336,20 @@ unsafe fn averages(e: &EncPicture, c: &Intra, luma: i32) -> Averages {
         return s;
     }
     let plane = c.plane.min(2) as usize;
-    let (x, y) = (c.x as u32, c.y as u32);
+    let (x, y) = (u32::from(c.x), u32::from(c.y));
     let (w, h) = (1u32 << c.log2w, 1u32 << c.log2h);
     let (mut sum, mut n) = (0i32, 0u32);
     let mut i = 0;
     // SAFETY: the source's samples.
     unsafe {
         while c.flags & HAVE_ABOVE != 0 && i < w {
-            sum += *e.est.at(plane, x + i.min(c.above as u32 - 1), y - 1) as i32;
+            sum += i32::from(*e.est.at(plane, x + i.min(u32::from(c.above) - 1), y - 1));
             i += 1;
         }
         n += i;
         i = 0;
         while c.flags & HAVE_LEFT != 0 && i < h {
-            sum += *e.est.at(plane, x - 1, y + i.min(c.left as u32 - 1)) as i32;
+            sum += i32::from(*e.est.at(plane, x - 1, y + i.min(u32::from(c.left) - 1)));
             i += 1;
         }
         n += i;
@@ -387,8 +388,13 @@ unsafe fn estimate(
             None => s,
         };
         let at = |c: &Intra, s: &Averages, x: u32, y: u32| {
-            *e.est.at(c.plane.min(2) as usize, x, y) as i32
-                - roughly(e, c, s, [(x - c.x as u32) as i32, (y - c.y as u32) as i32])
+            i32::from(*e.est.at(c.plane.min(2) as usize, x, y))
+                - roughly(
+                    e,
+                    c,
+                    s,
+                    [(x - u32::from(c.x)) as i32, (y - u32::from(c.y)) as i32],
+                )
         };
         let mut i = 0;
         while i < 4 << lh {
@@ -603,7 +609,7 @@ unsafe fn alpha(e: &EncPicture, plane: usize, level: u32, [ux, uy]: [u32; 2]) ->
         let (l, v) = unsafe {
             (
                 luma_at(&e.est, &c, x, y) as f32,
-                *e.est.at(plane, c.x as u32 + x, c.y as u32 + y) as f32,
+                f32::from(*e.est.at(plane, u32::from(c.x) + x, u32::from(c.y) + y)),
             )
         };
         sl += l;
@@ -631,7 +637,7 @@ unsafe fn smooth_around(e: &EncPicture, plane: usize, [ux, uy]: [u32; 2], c: &In
     let smooth = |x: u32, y: u32| {
         // SAFETY: a unit of the picture, and its block.
         let b = unsafe {
-            let level = *e.map.add(e.unit(x, y) as usize) as u32;
+            let level = u32::from(*e.map.add(e.unit(x, y) as usize));
             load(e.blocks, e.block(level, x, y) - level * e.units())
         };
         let m = if plane == 0 { b.mode } else { b.uv_mode };
@@ -686,13 +692,13 @@ pub unsafe fn av1_enc_ready(e: &EncPicture, item: u32) {
     // the rounds run.
     let word = |at: u32| unsafe { AtomicU32::from_ptr(e.done.add(at as usize)) };
     // SAFETY: a unit of the picture.
-    let level = unsafe { *e.map.add(u as usize) } as u32;
+    let level = u32::from(unsafe { *e.map.add(u as usize) });
     if (ux | uy) & ((1 << level) - 1) != 0 || word(u).load(Ordering::Relaxed) != u32::MAX {
         return;
     }
     let ready = |x: u32, y: u32| {
         // SAFETY: a unit of the picture.
-        let level = unsafe { *e.map.add(e.unit(x, y) as usize) } as u32;
+        let level = u32::from(unsafe { *e.map.add(e.unit(x, y) as usize) });
         let first = !((1u32 << level) - 1);
         word(e.unit(x & first, y & first)).load(Ordering::Relaxed) < round
     };
@@ -710,7 +716,7 @@ pub unsafe fn av1_enc_ready(e: &EncPicture, item: u32) {
             return;
         }
         let n = if above {
-            (c.above as u32).div_ceil(1 << lw).max(1)
+            u32::from(c.above).div_ceil(1 << lw).max(1)
         } else {
             0
         };
@@ -722,7 +728,7 @@ pub unsafe fn av1_enc_ready(e: &EncPicture, item: u32) {
             i += 1;
         }
         let n = if left {
-            (c.left as u32).div_ceil(1 << lh).max(1)
+            u32::from(c.left).div_ceil(1 << lh).max(1)
         } else {
             0
         };
@@ -783,7 +789,7 @@ unsafe fn wave_item(e: &EncPicture, item: u32, per: fn(&TxInfo) -> u32) -> Optio
             }
         }
         let u = load(e.list, load(e.waves, wave) + i);
-        let level = (load(e.map, u) as u32).min(3);
+        let level = u32::from(load(e.map, u)).min(3);
         let (ux, uy) = e.place(u);
         let first = !((1u32 << level) - 1);
         let block = load(e.blocks, e.unit(ux & first, uy & first));

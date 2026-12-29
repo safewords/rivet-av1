@@ -88,7 +88,7 @@ fn payload_at(unit: &[u8], t: u8) -> usize {
 fn get_bits(d: &[u8], at: usize, n: usize) -> u32 {
     (0..n).fold(0, |v, i| {
         let b = at + i;
-        v << 1 | ((d[b / 8] >> (7 - b % 8)) & 1) as u32
+        v << 1 | u32::from((d[b / 8] >> (7 - b % 8)) & 1)
     })
 }
 
@@ -107,12 +107,12 @@ const OBU_FRAME: u8 = 6;
 const ID_BITS: usize = 15;
 const DELTA_BITS: usize = 14;
 /// Where `current_frame_id` is in a shown inter frame's header:
-/// show_existing_frame, frame_type (2), show_frame, error_resilient_mode,
-/// disable_cdf_update.
+/// `show_existing_frame`, `frame_type` (2), `show_frame`, `error_resilient_mode`,
+/// `disable_cdf_update`.
 const ID_AT: usize = 6;
 /// Where `delta_frame_id_minus_1` of its first reference is: after the id,
-/// frame_size_override_flag, order_hint (7), primary_ref_frame (3),
-/// refresh_frame_flags (8), frame_refs_short_signaling, ref_frame_idx[ 0 ].
+/// `frame_size_override_flag`, `order_hint` (7), `primary_ref_frame` (3),
+/// `refresh_frame_flags` (8), `frame_refs_short_signaling`, `ref_frame_idx[ 0 ]`.
 const REF0_DELTA_AT: usize = ID_AT + ID_BITS + 1 + 7 + 3 + 8 + 1 + 3;
 
 /// Decodes `units`: each unit's result.
@@ -209,10 +209,10 @@ fn display_frame_id_not_the_slot_s() {
 }
 
 /// Rewrites the sequence headers' `seq_level_idx` (the encoder writes 31,
-/// no limits) to 8, level 4.0: five bits after seq_profile (3),
-/// still_picture, reduced_still_picture_header, timing_info_present_flag,
-/// initial_display_delay_present_flag, operating_points_cnt_minus_1 (5)
-/// and operating_point_idc (12). (31 and 8 both have a `seq_tier` after.)
+/// no limits) to 8, level 4.0: five bits after `seq_profile` (3),
+/// `still_picture`, `reduced_still_picture_header`, `timing_info_present_flag`,
+/// `initial_display_delay_present_flag`, `operating_points_cnt_minus_1` (5)
+/// and `operating_point_idc` (12). (31 and 8 both have a `seq_tier` after.)
 fn at_level_4_0(units: &mut [Vec<u8>]) {
     for u in units.iter_mut() {
         if let Some(o) = obus(u).iter().find(|o| o.0 == OBU_SEQUENCE_HEADER).copied() {

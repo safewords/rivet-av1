@@ -17,8 +17,17 @@
 use std::collections::VecDeque;
 use std::sync::Arc;
 
-use super::*;
+use super::{
+    BitReader, Config, Encoder, Error, Frame, FrameHeader, FrameParams, NUM_REF_FRAMES, REDO_RULES,
+    Result, Role, TileDecoder, Tools, cdef, code_tile, frame_obu, gop, lookahead, luma_dc_delta,
+    packed, ratio, rc, rd_lambda, tile,
+};
 use crate::cdf::CdfContext;
+use crate::consts::{
+    BWDREF_FRAME, CLASS0_SIZE, COMP_NEWMV_CTXS, DCT_DCT, GLOBALMV, INTRA_FRAME, LAST_FRAME,
+    NEAREST_NEARESTMV, NEARESTMV, NEARMV, NEW_NEWMV, NEWMV, NONE, PARTITION_NONE, PARTITION_SPLIT,
+    block_width,
+};
 use crate::decoder::FrameCtx;
 use crate::decoder::record::Pass;
 use crate::decoder::residual::scan_for;
@@ -31,7 +40,7 @@ use crate::gpu::enc::{
 };
 use crate::gpu::{DeviceFrame, Gpu, Stats};
 use crate::symbol::Coder;
-use crate::tables::*;
+use crate::tables::COMPOUND_MODE_CTX_MAP;
 
 /// Pictures queued before the oldest is waited for.
 const DEPTH: usize = 4;
@@ -230,6 +239,18 @@ pub(crate) struct Written {
     refs: Vec<i32>,
 }
 
+impl Written {
+    /// The block that starts at a place, in 4x4 units.
+    fn block(&self, r: usize, c: usize) -> Block {
+        // (The device's blocks cover the picture, each at its own place:
+        // `Decisions::parse` holds them to it.)
+        *self
+            .d
+            .block(c / 2, r / 2)
+            .expect("a block where one starts")
+    }
+}
+
 impl Encoder {
     /// An encoder whose work on samples runs on `device` (`docs/gpu-encode.md`):
     /// the same frames in, a temporal unit a frame out, in the same order,
@@ -256,6 +277,10 @@ impl Encoder {
     /// setting: 12 bits, `film_grain`, a lossless `quantizer` of 0,
     /// `tools.aq`, `tools.force_inter_tool`, and frames smaller than 16x16.
     /// A device that fails gives [`Error::Device`], then and from then on.
+    ///
+    /// # Errors
+    /// [`Error::Unsupported`] for the settings above, and for frames larger than
+    /// 65535 across or down.
     pub fn with_device(mut cfg: Config, device: Box<dyn Device>) -> Result<Self> {
         let no = |what: &str| Err(Error::unsupported(format!("on a device: {what}")));
         if cfg.width < 16 || cfg.height < 16 {
@@ -331,19 +356,20 @@ impl Encoder {
         e.device = Some(Box::new(OnDevice {
             enc: EncGpu::new(shape),
             slots: Default::default(),
-            flight: Default::default(),
-            writing: Default::default(),
+            flight: VecDeque::new(),
+            writing: VecDeque::new(),
             cdfs: Default::default(),
             rounds: Default::default(),
             hidden: Vec::new(),
             keep: true,
-            held: Default::default(),
-            planned: Default::default(),
+            held: VecDeque::new(),
+            planned: VecDeque::new(),
         }));
         Ok(e)
     }
 
     /// What the device has been made to do so far; `None` without one.
+    #[must_use]
     pub fn device_stats(&self) -> Option<Stats> {
         self.dec.device_stats()
     }
@@ -406,7 +432,7 @@ impl Encoder {
                     self.queue_picture(&frame, role)?;
                 }
                 gop::Step::Show { idx } => {
-                    let hint = base + idx as u64 - 1;
+                    let hint = base + u64::from(idx) - 1;
                     let slot = self.existing(hint);
                     self.on_device().0.flight.push_back(Step::Show(slot));
                 }
@@ -469,7 +495,7 @@ impl Encoder {
             let (f, planes, wrote) = done;
             let (data, recon) = self.refer(&f, &q, planes);
             crate::decoder::coded(f, &data);
-            self.finish_picture(q, wrote, recon);
+            self.finish_picture(&q, wrote, recon);
         } else {
             self.queued(&q);
             self.on_device()
@@ -547,7 +573,7 @@ impl Encoder {
         }
         let mut new = Some(new);
         loop {
-            if self.on_device().0.planned.is_empty() && !self.plan_stream(false)? {
+            if self.on_device().0.planned.is_empty() && !self.plan_stream(false) {
                 break;
             }
             self.code_next(new.take())?;
@@ -568,7 +594,7 @@ impl Encoder {
 
     /// Codes every frame taken, and writes every picture.
     pub(super) fn finish_stream(&mut self) -> Result<()> {
-        while !self.on_device().0.planned.is_empty() || self.plan_stream(true)? {
+        while !self.on_device().0.planned.is_empty() || self.plan_stream(true) {
             self.code_next(None)?;
         }
         self.write_all()
@@ -600,26 +626,26 @@ impl Encoder {
 
     /// Plans the key frame or the group held first, as [`Encoder::pump`]
     /// does; false if it is not complete (and not `all` there is).
-    fn plan_stream(&mut self, all: bool) -> Result<bool> {
+    fn plan_stream(&mut self, all: bool) -> bool {
         let held = &self.on_device().0.held;
         let len = held.len();
         let Some(first) = held.front() else {
-            return Ok(false);
+            return false;
         };
         if first.key {
             let d = self.on_device().0;
             let h = d.held.pop_front().expect("a frame");
             d.planned.push_back(Todo::Picture(h.source, Role::Key));
-            return Ok(true);
+            return true;
         }
         let to_key = held.iter().position(|h| h.key);
         // (Every key frame planned is coded: the count since it is right.)
-        let interval = self.cfg.keyframe_interval.max(1) as u64;
+        let interval = u64::from(self.cfg.keyframe_interval.max(1));
         let most = interval.saturating_sub(self.since_key).max(1);
         let g = self.group_len().min(most) as usize;
         let g = to_key.map_or(g, |k| g.min(k));
         if len < g && !all {
-            return Ok(false);
+            return false;
         }
         let g = self.follow_content(0, g.min(len));
         let steps = gop::plan(g as u32);
@@ -639,9 +665,9 @@ impl Encoder {
                 };
                 Todo::Picture(group[at].source, role)
             }
-            gop::Step::Show { idx } => Todo::Show(base + idx as u64 - 1),
+            gop::Step::Show { idx } => Todo::Show(base + u64::from(idx) - 1),
         }));
-        Ok(true)
+        true
     }
 
     /// Codes the next picture planned, and shows those that then can be;
@@ -889,7 +915,7 @@ impl Encoder {
                             t.join().unwrap_or_else(|e| std::panic::resume_unwind(e))
                         }
                     };
-                    self.finish_picture(*q, wrote?, recon);
+                    self.finish_picture(&q, wrote?, recon);
                 }
             }
         }
@@ -949,7 +975,11 @@ impl Encoder {
             self.dec.seq = Some(self.seq.clone());
         }
         let p = &mut q.p;
-        let both = |v: &[[u8; 2]]| v.iter().map(|s| (s[0] as u32, s[1] as u32)).collect();
+        let both = |v: &[[u8; 2]]| {
+            v.iter()
+                .map(|s| (u32::from(s[0]), u32::from(s[1])))
+                .collect()
+        };
         p.cdef = Some(cdef::CdefParams {
             damping_minus_3: cdef::damping_for(p.qidx),
             bits: decisions.cdef_y.len().trailing_zeros(),
@@ -1025,7 +1055,7 @@ impl Encoder {
     }
 
     /// Puts a picture written in its temporal unit, and counts its bits.
-    fn finish_picture(&mut self, q: Queued, (obus, cdfs): Wrote, recon: Option<Frame>) {
+    fn finish_picture(&mut self, q: &Queued, (obus, cdfs): Wrote, recon: Option<Frame>) {
         if let Some(l) = layer_of(q.role) {
             let d = self.on_device().0;
             d.cdfs[l] = cdfs;
@@ -1040,7 +1070,7 @@ impl Encoder {
             };
             // (The models may have changed since it was planned.)
             rc.update(&rc.expected(pl), bits, plain, q.shown);
-            self.q = rc.base_q as f64;
+            self.q = f64::from(rc.base_q);
             self.in_flight -= pl.predicted;
             if q.role != Role::Key {
                 self.replan_group();
@@ -1098,7 +1128,7 @@ fn component_cost(c: &CdfContext, comp: usize, d: i32) -> u32 {
         v - ((CLASS0_SIZE as u32) << (class + 2))
     };
     let (int, fr) = ((rest >> 3) as usize, (rest >> 1 & 3) as usize);
-    let mut r = Coder::cost(&c.mv_sign[0][comp], (d < 0) as usize)
+    let mut r = Coder::cost(&c.mv_sign[0][comp], usize::from(d < 0))
         + Coder::cost(&c.mv_class[0][comp], class);
     if class == 0 {
         r += Coder::cost(&c.mv_class0_bit[0][comp], int)
@@ -1114,7 +1144,7 @@ fn component_cost(c: &CdfContext, comp: usize, d: i32) -> u32 {
 
 fn vector_cost(c: &CdfContext, v: [i32; 2], pred: [i32; 2]) -> u32 {
     let d = [v[0] - pred[0], v[1] - pred[1]];
-    let joint = ((d[0] != 0) as usize) << 1 | (d[1] != 0) as usize;
+    let joint = usize::from(d[0] != 0) << 1 | usize::from(d[1] != 0);
     let mut r = Coder::cost(&c.mv_joint[0], joint);
     for (comp, &d) in d.iter().enumerate() {
         if d != 0 {
@@ -1137,16 +1167,10 @@ impl TileDecoder<'_, '_> {
         self.enc.as_ref()?.device.as_ref()
     }
 
-    fn device_block(&self, w: &Written, r: usize, c: usize) -> Block {
-        // (The device's blocks cover the picture, each at its own place:
-        // `Decisions::parse` holds them to it.)
-        *w.d.block(c / 2, r / 2).expect("a block where one starts")
-    }
-
     /// The partition of a block, as the device decided it.
     pub(crate) fn device_partition(&self, r: usize, c: usize, b_size: usize) -> Option<usize> {
         let w = self.device()?;
-        let b = self.device_block(w, r, c);
+        let b = w.block(r, c);
         Some(if 8 << b.level == block_width(b_size) {
             PARTITION_NONE
         } else {
@@ -1159,8 +1183,8 @@ impl TileDecoder<'_, '_> {
         let Some(w) = self.device().cloned() else {
             return false;
         };
-        let b = self.device_block(&w, self.b.mi_row, self.b.mi_col);
-        let mv = b.mv.map(|v| [v[0] as i32, v[1] as i32]);
+        let b = w.block(self.b.mi_row, self.b.mi_col);
+        let mv = b.mv.map(|v| [i32::from(v[0]), i32::from(v[1])]);
         let mut plan = Plan {
             skip: b.skip,
             tx_type: b.tx_type as usize,
@@ -1171,10 +1195,10 @@ impl TileDecoder<'_, '_> {
         if b.kind == KIND_INTRA {
             plan.y_mode = b.mode as usize;
             plan.uv_mode = b.uv_mode as usize;
-            plan.angle_delta_y = b.angle as i32;
-            plan.angle_delta_uv = b.uv_angle as i32;
-            plan.cfl_alpha_u = b.cfl[0] as i32;
-            plan.cfl_alpha_v = b.cfl[1] as i32;
+            plan.angle_delta_y = i32::from(b.angle);
+            plan.angle_delta_uv = i32::from(b.uv_angle);
+            plan.cfl_alpha_u = i32::from(b.cfl[0]);
+            plan.cfl_alpha_v = i32::from(b.cfl[1]);
         } else {
             plan.is_inter = true;
             plan.ref_frame = w.refs[b.refs[0] as usize];
@@ -1204,7 +1228,7 @@ impl TileDecoder<'_, '_> {
             return;
         }
         let (b, c, mv) = (&self.b, &self.cdf, self.plan.mv);
-        let n = 1 + is_compound as usize;
+        let n = 1 + usize::from(is_compound);
         // The bits of a vector as mode `m` of `ref_mv_idx` `idx` codes it.
         let one = |m: usize, idx: usize, i: usize| -> Option<u32> {
             let same = |p: [i32; 2]| (p == mv[i]).then_some(0);
@@ -1232,17 +1256,17 @@ impl TileDecoder<'_, '_> {
                     [b.new_mv_context.min(COMP_NEWMV_CTXS - 1)];
                 Coder::cost(&c.compound_mode[ctx], m - NEAREST_NEARESTMV)
             } else {
-                let mut r = Coder::cost(&c.new_mv[b.new_mv_context], (m != NEWMV) as usize);
+                let mut r = Coder::cost(&c.new_mv[b.new_mv_context], usize::from(m != NEWMV));
                 if m != NEWMV {
-                    r += Coder::cost(&c.zero_mv[b.zero_mv_context], (m != GLOBALMV) as usize);
+                    r += Coder::cost(&c.zero_mv[b.zero_mv_context], usize::from(m != GLOBALMV));
                     if m != GLOBALMV {
-                        r += Coder::cost(&c.ref_mv[b.ref_mv_context], (m == NEARMV) as usize);
+                        r += Coder::cost(&c.ref_mv[b.ref_mv_context], usize::from(m == NEARMV));
                     }
                 }
                 r
             };
             // `drl_mode`: up to two steps from the first place.
-            let first = near as usize;
+            let first = usize::from(near);
             let steps = if near || new { 2 } else { 0 };
             for idx in first..=first + steps {
                 let more = idx < first + steps && b.num_mv_found > idx + 1;
@@ -1273,7 +1297,7 @@ impl TileDecoder<'_, '_> {
     /// without a device.
     pub(crate) fn device_coeffs(&mut self, plane: usize, tx_sz: usize) -> Option<usize> {
         let w = self.device()?.clone();
-        let b = self.device_block(&w, self.b.mi_row, self.b.mi_col);
+        let b = w.block(self.b.mi_row, self.b.mi_col);
         if plane == 0 {
             self.enc_tx_type = b.tx_type as usize;
         }

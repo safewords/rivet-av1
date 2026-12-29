@@ -1,5 +1,5 @@
 //! A reader and writer for IVF, the minimal container the AOM tools use for
-//! AV1: a 32-byte file header (FourCC `AV01`), then per frame a 12-byte
+//! AV1: a 32-byte file header (`FourCC` `AV01`), then per frame a 12-byte
 //! header (size, timestamp) and the temporal unit.
 
 use crate::{Error, Result};
@@ -7,7 +7,7 @@ use crate::{Error, Result};
 /// The IVF file header.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct IvfHeader {
-    /// Codec FourCC, `AV01` for AV1.
+    /// Codec `FourCC`, `AV01` for AV1.
     pub fourcc: [u8; 4],
     /// Width in pixels.
     pub width: u16,
@@ -39,6 +39,10 @@ pub struct IvfReader<'a> {
 
 impl<'a> IvfReader<'a> {
     /// Parses the file header.
+    ///
+    /// # Errors
+    /// [`Error::InvalidInput`] when the data is shorter than the 32 bytes of a
+    /// header or does not start with `DKIF`.
     pub fn new(data: &'a [u8]) -> Result<Self> {
         if data.len() < 32 || &data[0..4] != b"DKIF" {
             return Err(Error::InvalidInput("not an IVF file".into()));
@@ -62,6 +66,7 @@ impl<'a> IvfReader<'a> {
     }
 
     /// The file header.
+    #[must_use]
     pub fn header(&self) -> &IvfHeader {
         &self.header
     }
@@ -101,6 +106,7 @@ pub struct IvfWriter {
 impl IvfWriter {
     /// Starts an AV1 IVF file of the given size and time base (`rate` /
     /// `scale` frames per second).
+    #[must_use]
     pub fn new(width: u16, height: u16, rate: u32, scale: u32) -> Self {
         let mut out = Vec::with_capacity(4096);
         out.extend_from_slice(b"DKIF");
@@ -126,6 +132,7 @@ impl IvfWriter {
     }
 
     /// The finished file.
+    #[must_use]
     pub fn finish(mut self) -> Vec<u8> {
         self.out[24..28].copy_from_slice(&self.frames.to_le_bytes());
         self.out

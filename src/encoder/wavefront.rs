@@ -111,9 +111,7 @@ pub(crate) fn search_tile(
                         let mut sh = shared.lock().expect("wavefront state");
                         sh.failed.get_or_insert(e);
                         // Unblock every waiting row.
-                        for d in sh.done.iter_mut() {
-                            *d = usize::MAX;
-                        }
+                        sh.done.fill(usize::MAX);
                         progress.notify_all();
                         break;
                     }

@@ -21,7 +21,7 @@ use super::state::{FrameBuf, Mi, PlaneBuf, RefData};
 use super::tile::TileDecoder;
 use super::{Decoder, FrameCtx};
 use crate::bits::BitReader;
-use crate::consts::*;
+use crate::consts::{INTER_FRAME, MI_SIZE, PRIMARY_REF_NONE};
 use crate::frame::{ChromaFormat, Frame, HdrMetadata};
 use crate::header::FrameHeader;
 use crate::obu::SequenceHeader;
@@ -65,7 +65,7 @@ impl Anchors {
                                 .map(|&b| u16::from_le_bytes(b))
                                 .collect()
                         } else {
-                            src.iter().map(|&v| v as u16).collect()
+                            src.iter().map(|&v| u16::from(v)).collect()
                         };
                         PlaneBuf {
                             data: data.into(),
@@ -159,7 +159,7 @@ impl Anchors {
             syntax: OnceLock::new(),
             frame: OnceLock::from(FrameBuf { planes }),
             #[cfg(feature = "gpu")]
-            device: Default::default(),
+            device: std::sync::OnceLock::new(),
             pool: None,
         });
         a.as_ref = Some(((w, h), r.clone()));
@@ -247,7 +247,7 @@ impl Decoder {
     /// `AnchorFrames`): the frames a tile list OBU's entries are predicted
     /// from, by index. How an application comes by them is outside the
     /// specification; typically they are the frames a stream shows before
-    /// its tile lists (as AOMedia's light field example takes them: the
+    /// its tile lists (as `AOMedia`'s light field example takes them: the
     /// first so many frames shown). They must have the bit depth and
     /// chroma format of the frames they are used with.
     ///
@@ -266,6 +266,7 @@ impl Decoder {
 
     /// The layout of the output frame of the last tile list OBU decoded
     /// (with frames in flight: of the last whose result was taken).
+    #[must_use]
     pub fn tile_list_layout(&self) -> Option<TileListLayout> {
         self.anchors.layout
     }
@@ -404,7 +405,7 @@ impl Decoder {
                 .into_iter()
                 .collect()
         };
-        let out: super::flight::ListOut = Default::default();
+        let out = super::flight::ListOut::default();
         let layout = plan.layout;
         let (refs, pool, coeff_reader, meta) = (
             self.refs.clone(),

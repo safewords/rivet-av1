@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 /// The frames of the first video track of a Matroska/WebM file, in order.
 ///
 /// Just enough EBML for the test vectors: descends Segment, Cluster and
-/// BlockGroup, takes the payload of every SimpleBlock and Block (no
+/// `BlockGroup`, takes the payload of every `SimpleBlock` and Block (no
 /// lacing), and skips everything else.
 pub fn mkv_frames(data: &[u8]) -> Vec<Vec<u8>> {
     let mut out = Vec::new();
@@ -22,12 +22,12 @@ fn vint(data: &[u8], pos: usize, keep_marker: bool) -> Option<(u64, usize)> {
         return None;
     }
     let mut v = if keep_marker {
-        first as u64
+        u64::from(first)
     } else {
-        (first as u64) & ((1u64 << (8 - len)) - 1)
+        u64::from(first) & ((1u64 << (8 - len)) - 1)
     };
     for i in 1..len {
-        v = (v << 8) | data[pos + i] as u64;
+        v = (v << 8) | u64::from(data[pos + i]);
     }
     Some((v, len))
 }

@@ -12,13 +12,28 @@
 //! level depend on nothing of their own level, and a picture of inter
 //! blocks is one level however many blocks it has.
 
-use super::kernels::*;
-use crate::consts::*;
+use super::kernels::{
+    Add, HAVE_ABOVE, HAVE_LEFT, INTER_AVERAGE, INTER_DIFF, INTER_DISTANCE, INTER_INTRA_SMOOTH,
+    INTER_INTRA_WEDGE, INTER_PIECE, INTER_SINGLE, INTER_WEDGE, INTRA_CFL, INTRA_DC,
+    INTRA_DIRECTIONAL, INTRA_FILTER, INTRA_PAETH, INTRA_PALETTE, INTRA_PIECE, INTRA_SMOOTH,
+    INTRA_SMOOTH_H, INTRA_SMOOTH_V, Inter, Intra, NO_RESIDUAL, Overlap, Piece, Pred, TX_LINES, Tx,
+    UPSAMPLE_ABOVE, UPSAMPLE_LEFT, Warp,
+};
+use crate::consts::{
+    ANGLE_STEP, BLOCK_8X8, BLOCK_SIZES, COMPOUND_AVERAGE, COMPOUND_DISTANCE, COMPOUND_WEDGE,
+    DC_PRED, GLOBAL_GLOBALMV, GLOBALMV, INTRA_FRAME, LAST_FRAME, LOCALWARP, MI_SIZE, OBMC,
+    SMOOTH_H_PRED, SMOOTH_PRED, SMOOTH_V_PRED, TRANSLATION, UV_CFL_PRED, block_height, block_width,
+};
 use crate::decoder::FrameCtx;
-use crate::decoder::predict::*;
+use crate::decoder::predict::{
+    filter_kinds, intra_edge_filter_strength, intra_edge_upsample, setup_shear, wedge_mask,
+};
 use crate::decoder::state::Mi;
 use crate::decoder::tile::{TileDecoder, is_directional_mode};
-use crate::tables::*;
+use crate::tables::{
+    MI_HEIGHT_LOG2, MI_WIDTH_LOG2, MODE_TO_ANGLE, NUM_4X4_BLOCKS_HIGH, NUM_4X4_BLOCKS_WIDE,
+    TX_HEIGHT, TX_HEIGHT_LOG2, TX_WIDTH, TX_WIDTH_LOG2, WEDGE_BITS,
+};
 
 /// An item and the level it runs in.
 #[derive(Clone, Copy)]
@@ -158,6 +173,10 @@ impl TileDecoder<'_, '_> {
     /// [`TileDecoder::predict_intra`], as a command; and chroma from luma
     /// with it, whose DC prediction this is.
     #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::fn_params_excessive_bools,
+        reason = "the arguments of `predict_intra`"
+    )]
     pub(crate) fn lower_intra(
         &mut self,
         l: &mut Lowered,
@@ -391,7 +410,7 @@ impl TileDecoder<'_, '_> {
             let h = &self.f.hdr;
             (h.upscaled_width as i32, h.frame_height as i32, 7)
         } else {
-            let k = (cand.ref_frame[list] as i32 - LAST_FRAME) as usize;
+            let k = (i32::from(cand.ref_frame[list]) - LAST_FRAME) as usize;
             let r = self.f.refs[self.f.hdr.ref_frame_idx[k]]
                 .as_ref()
                 .expect("reference checked at header");
@@ -418,7 +437,7 @@ impl TileDecoder<'_, '_> {
         if self.b.motion_mode == LOCALWARP && self.b.local_valid {
             return Some(self.b.local_warp_params);
         }
-        let ref_frame = cand.ref_frame[list] as i32;
+        let ref_frame = i32::from(cand.ref_frame[list]);
         let global = self.b.y_mode == GLOBALMV || self.b.y_mode == GLOBAL_GLOBALMV;
         if !global || ref_frame <= INTRA_FRAME {
             return None;
@@ -447,7 +466,7 @@ impl TileDecoder<'_, '_> {
     ) {
         let cand = *self.mi(cand_row, cand_col);
         let area = [x, y, w, h];
-        let compound = cand.ref_frame[1] as i32 > INTRA_FRAME;
+        let compound = i32::from(cand.ref_frame[1]) > INTRA_FRAME;
         let ct = self.b.compound_type;
         let mut cmd = Inter {
             x: x as u16,
@@ -458,7 +477,7 @@ impl TileDecoder<'_, '_> {
             first_overlap: l.overlaps.len() as u32,
             ..Default::default()
         };
-        for list in 0..1 + compound as usize {
+        for list in 0..=usize::from(compound) {
             cmd.preds[list] = if let Some(params) = self.lower_warp(&cand, list, w, h) {
                 if l.warps.last().is_none_or(|w| w.params != params) {
                     let (_, alpha, beta, gamma, delta) = setup_shear(&params);
@@ -472,7 +491,7 @@ impl TileDecoder<'_, '_> {
                 }
                 Pred {
                     x: l.warps.len() as i32 - 1,
-                    slot: (cand.ref_frame[list] as i32 - LAST_FRAME) as u8,
+                    slot: (i32::from(cand.ref_frame[list]) - LAST_FRAME) as u8,
                     warped: 1,
                     ..Default::default()
                 }
@@ -521,7 +540,7 @@ impl TileDecoder<'_, '_> {
             let last_x = ((self.f.mi_cols * MI_SIZE) >> sx) as i32 - 1;
             let last_y = ((self.f.mi_rows * MI_SIZE) >> sy) as i32 - 1;
             let span = |at: i32, n: usize, last: i32| {
-                let more = ((at & 1023) >> 6 != 0) as i32;
+                let more = i32::from((at & 1023) >> 6 != 0);
                 let a = (at >> 10).clamp(0, last);
                 let b = ((at >> 10) + n as i32 - 1 + more).clamp(0, last);
                 (a as usize, (b - a + 1) as usize)
@@ -573,7 +592,7 @@ impl TileDecoder<'_, '_> {
             while left > 0 && x4 < end {
                 let cand = self.mi(mi_row - 1, x4 | 1);
                 let step4 = NUM_4X4_BLOCKS_WIDE[cand.mi_size as usize].clamp(2, 16);
-                if cand.ref_frame[0] as i32 > INTRA_FRAME {
+                if i32::from(cand.ref_frame[0]) > INTRA_FRAME {
                     left -= 1;
                     let pw = w.min((step4 * MI_SIZE) >> sub_x);
                     let ph = (h >> 1).min(32 >> sub_y);
@@ -589,7 +608,7 @@ impl TileDecoder<'_, '_> {
             while left > 0 && y4 < end {
                 let cand = self.mi(y4 | 1, mi_col - 1);
                 let step4 = NUM_4X4_BLOCKS_HIGH[cand.mi_size as usize].clamp(2, 16);
-                if cand.ref_frame[0] as i32 > INTRA_FRAME {
+                if i32::from(cand.ref_frame[0]) > INTRA_FRAME {
                     left -= 1;
                     let pw = (w >> 1).min(32 >> sub_x);
                     let ph = h.min((step4 * MI_SIZE) >> sub_y);
@@ -628,10 +647,10 @@ impl TileDecoder<'_, '_> {
             tx_type: self.plane_tx_type as u8,
             rows: rows as u8,
             cols: cols as u8,
-            lossless: self.b.lossless as u8,
+            lossless: u8::from(self.b.lossless),
             pad: 0,
         });
-        for row in self.dequant.as_chunks::<64>().0[..rows].iter() {
+        for row in &self.dequant.as_chunks::<64>().0[..rows] {
             l.coefs.extend_from_slice(&row[..cols]);
         }
         let line = |i: usize| Piece {

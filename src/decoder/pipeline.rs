@@ -27,7 +27,7 @@ use std::collections::VecDeque;
 use std::ops::Range;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 
-use crate::consts::*;
+use crate::consts::{MI_SIZE, PRIMARY_REF_NONE, REFS_PER_FRAME, RESTORE_NONE};
 use crate::decoder::postfilter::{self, LfLevels, SharedPlane};
 use crate::decoder::record::{Pass, RowRecord};
 use crate::decoder::shared::{Lender, Shared};
@@ -202,6 +202,10 @@ enum Task {
 }
 
 /// The bookkeeping of a frame's rows, once its parsing has set it up.
+#[allow(
+    clippy::struct_field_names,
+    reason = "how many rows each step has done"
+)]
 struct Rows {
     g: Geometry,
     /// The records of the rows parsed and not yet taken to reconstruct.
@@ -354,7 +358,7 @@ impl Rows {
             n += 1;
             r += 1;
         }
-        n += self.deblock_ready() as usize;
+        n += usize::from(self.deblock_ready());
         if references {
             n += self.parsed_rows - self.next_recon;
         }
@@ -554,7 +558,7 @@ impl Job {
             refs: refs.clone(),
             parse_needs,
             predict_needs,
-            samples: h.upscaled_width as u64 * h.frame_height as u64,
+            samples: u64::from(h.upscaled_width) * u64::from(h.frame_height),
             out,
             input: Mutex::new(Some(input)),
             pipe: OnceLock::new(),
@@ -587,7 +591,7 @@ impl Job {
                 syntax: OnceLock::new(),
                 frame: OnceLock::new(),
                 #[cfg(feature = "gpu")]
-                device: Default::default(),
+                device: std::sync::OnceLock::new(),
                 pool: None,
             }),
             samples,
@@ -619,6 +623,10 @@ pub(crate) fn applies(h: &FrameHeader) -> bool {
 }
 
 /// What the engine keeps of a frame in flight.
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "states that do not depend on each other"
+)]
 struct Entry {
     id: u64,
     job: Arc<Job>,
@@ -690,7 +698,7 @@ impl Entry {
         let references = self.references();
         match &self.rows {
             Some(rows) => rows.ready(references),
-            None => self.parse_ready() as usize,
+            None => usize::from(self.parse_ready()),
         }
     }
 }
@@ -738,7 +746,7 @@ impl Global {
 
     /// A task that is ready, taken: of the oldest frame that has one.
     fn take(&mut self) -> Option<(Arc<Job>, Task)> {
-        for e in self.jobs.iter_mut() {
+        for e in &mut self.jobs {
             if let Some(t) = e.take() {
                 e.running += 1;
                 return Some((e.job.clone(), t));
@@ -888,22 +896,21 @@ impl Engine {
         if g.session.is_some() && g.session_promised + 1 >= n {
             return true;
         }
-        let job = match &g.session {
-            Some(job) => job.clone(),
-            None => {
-                if g.session_threads > 0 {
-                    // The last session's threads are still on their way
-                    // out.
-                    return false;
-                }
-                g.session_number += 1;
-                let (inner, number) = (self.inner.clone(), g.session_number);
-                let job: Arc<dyn Fn(usize) + Send + Sync> =
-                    Arc::new(move |k| inner.work(k, Until::SessionOver(number)));
-                g.session = Some(job.clone());
-                g.session_promised = 0;
-                job
+        let job = if let Some(job) = &g.session {
+            job.clone()
+        } else {
+            if g.session_threads > 0 {
+                // The last session's threads are still on their way
+                // out.
+                return false;
             }
+            g.session_number += 1;
+            let (inner, number) = (self.inner.clone(), g.session_number);
+            let job: Arc<dyn Fn(usize) + Send + Sync> =
+                Arc::new(move |k| inner.work(k, Until::SessionOver(number)));
+            g.session = Some(job.clone());
+            g.session_promised = 0;
+            job
         };
         // (Whatever lock `start` takes is taken inside this one, here and
         // nowhere the other way round.)
@@ -982,6 +989,10 @@ impl Engine {
     /// Whether frame `id` is settled, and then how: whether its tile's
     /// padding checked out, or `None` for a frame whose tile did not
     /// parse. Asked once: the answer is not kept.
+    #[allow(
+        clippy::option_option,
+        reason = "whether it is settled, and then whether its tile parsed: two questions"
+    )]
     pub(crate) fn outcome(&self, id: u64) -> Option<Option<bool>> {
         let mut g = self.inner.lock();
         let at = g.settled.iter().position(|s| s.0 == id)?;
@@ -989,6 +1000,10 @@ impl Engine {
     }
 
     /// Whether frame `id` is settled (its outcome stays to be asked for).
+    #[allow(
+        clippy::option_option,
+        reason = "whether it is settled, and then whether its tile parsed: two questions"
+    )]
     pub(crate) fn settled(&self, id: u64) -> Option<Option<bool>> {
         let g = self.inner.lock();
         g.settled.iter().find(|s| s.0 == id).map(|s| s.1)
@@ -1104,8 +1119,8 @@ impl Local {
         }
         let p = job.pipe();
         let scratch = Scratch {
-            cdef: p.cdef.as_ref().map(Planes::shells).unwrap_or_default(),
-            lr: p.lr.as_ref().map(Planes::shells).unwrap_or_default(),
+            cdef: p.cdef.as_ref().map_or_default(Planes::shells),
+            lr: p.lr.as_ref().map_or_default(Planes::shells),
         };
         self.frames.push((job.id, p.template.view(), scratch));
         self.frames.len() - 1
@@ -1268,7 +1283,7 @@ impl Inner {
                 .cur
                 .planes
                 .iter()
-                .map(|p| pool.plane(p.w, p.h, 0))
+                .map(|p| Pool::plane(p.w, p.h, 0))
                 .collect(),
         });
         let lr = (g.stripes > 0).then(|| FrameBuf {
@@ -1279,7 +1294,7 @@ impl Inner {
                 .enumerate()
                 .map(|(i, p)| {
                     let h = if g.restored[i] { p.h } else { 0 };
-                    pool.plane(p.w, h, 0)
+                    Pool::plane(p.w, h, 0)
                 })
                 .collect(),
         });
@@ -1443,7 +1458,7 @@ impl Inner {
         let mut rec = std::mem::take(&mut td.rec);
         drop(td);
         view.mi = Shared::default();
-        for pl in view.cur.planes.iter_mut() {
+        for pl in &mut view.cur.planes {
             pl.data = Shared::default();
         }
         if done {
@@ -1493,7 +1508,7 @@ impl Inner {
             for i in td.rec.sb_blocks(k) {
                 // Reconstruction reports nothing: every error of a tile is
                 // its syntax's.
-                td.replay_block(i).expect("reconstruction does not fail");
+                td.replay_block(i);
             }
             let mut gl = self.lock();
             let e = gl.entry(job.id);

@@ -53,7 +53,7 @@ fn pan(src: &Frame, dx: i64, dy: i64) -> Frame {
     let (w, h) = (src.width, src.height);
     let mut f = Frame::new(w, h, 8, ChromaFormat::Yuv420);
     for p in 0..3 {
-        let (pw, ph) = (f.planes[p].width as i64, f.planes[p].height as i64);
+        let (pw, ph) = (i64::from(f.planes[p].width), i64::from(f.planes[p].height));
         let s = if p == 0 { 1 } else { 2 };
         let fold = |v: i64, n: i64| {
             let m = v.rem_euclid(2 * n);
@@ -72,12 +72,12 @@ fn pan(src: &Frame, dx: i64, dy: i64) -> Frame {
 fn noisy(src: &Frame, seed: u64) -> Frame {
     let mut f = src.clone();
     let mut s = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
-    for v in f.data.iter_mut() {
+    for v in &mut f.data {
         s ^= s << 13;
         s ^= s >> 7;
         s ^= s << 17;
         let n = ((s >> 40) % 25) as i32 - 12;
-        *v = (*v as i32 + n).clamp(0, 255) as u8;
+        *v = (i32::from(*v) + n).clamp(0, 255) as u8;
     }
     f
 }
@@ -235,7 +235,7 @@ fn main() {
                         let mse = (0..n)
                             .map(|k| {
                                 let (x, y) = ((k as u32) % s.width, (k as u32) / s.width);
-                                let e = s.sample(0, x, y) as f64 - d.sample(0, x, y) as f64;
+                                let e = f64::from(s.sample(0, x, y)) - f64::from(d.sample(0, x, y));
                                 e * e
                             })
                             .sum::<f64>()

@@ -81,7 +81,7 @@ fn obus(unit: &[u8]) -> Vec<(u8, &[u8])> {
         let t = (h >> 3) & 15;
         let ext = (h >> 2) & 1 != 0;
         let has_size = (h >> 1) & 1 != 0;
-        p += 1 + ext as usize;
+        p += 1 + usize::from(ext);
         let size = if has_size {
             let (mut v, mut i) = (0usize, 0);
             loop {
@@ -186,6 +186,7 @@ fn check(
 
 /// Every way of damaging unit `k` of `units`, decoded every way, checked.
 fn damage_and_check(name: &str, units: &[Vec<u8>], k: usize, seed: u32) {
+    type Key = Vec<Option<Vec<(bool, Vec<u8>)>>>;
     let clean: Vec<Vec<Frame>> = decode(units, MODES[0], None)
         .into_iter()
         .map(|r| r.unwrap_or_else(|e| panic!("{name}: clean decode: {e}")))
@@ -249,7 +250,6 @@ fn damage_and_check(name: &str, units: &[Vec<u8>], k: usize, seed: u32) {
         }
     }
     // Concealment is the same on one thread and on four.
-    type Key = Vec<Option<Vec<(bool, Vec<u8>)>>>;
     let key = |rs: &Vec<UnitResult>| -> Key {
         rs.iter()
             .map(|r| {
@@ -296,8 +296,9 @@ fn moving(w: u32, h: u32, n: u32) -> Vec<Frame> {
                     for x in 0..pl.width {
                         let xs = x + if p == 0 { 3 * t } else { t };
                         let v = if p == 0 {
-                            let ring = ((xs as f64 - 40.0).hypot(y as f64 - 30.0) / 4.0).sin();
-                            (120.0 + 60.0 * ring + ((xs * 5 + y * 3) % 17) as f64) as u16
+                            let ring =
+                                ((f64::from(xs) - 40.0).hypot(f64::from(y) - 30.0) / 4.0).sin();
+                            (120.0 + 60.0 * ring + f64::from((xs * 5 + y * 3) % 17)) as u16
                         } else {
                             (100 + (xs + 2 * y + 9 * p as u32) % 50) as u16
                         };
@@ -389,7 +390,7 @@ fn frame_ids_notice_a_lost_reference() {
         // is no news), and not output, or output flagged.
         let next = got[k].as_ref().expect("the loss is noticed");
         assert!(next.iter().all(|f| f.concealed), "{mode:?}");
-        assert_eq!(next.len(), mode.conceal as usize, "{mode:?}");
+        assert_eq!(next.len(), usize::from(mode.conceal), "{mode:?}");
     }
 }
 
@@ -484,11 +485,11 @@ fn a_garbage_unit_is_passed_over() {
             assert!(d.decode(&[]).unwrap().is_none());
         }
         let got = d.decode_all(u).unwrap();
-        if !(4..8).contains(&i) {
+        if (4..8).contains(&i) {
+            assert!(got.is_empty(), "unit {i}: withheld");
+        } else {
             assert_eq!(got.len(), 1, "unit {i}");
             assert!(same(&got[0], &clean[i][0]), "unit {i}");
-        } else {
-            assert!(got.is_empty(), "unit {i}: withheld");
         }
     }
     assert!(!d.is_recovering());

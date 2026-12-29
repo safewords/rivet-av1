@@ -24,6 +24,7 @@
 //! `Encoder::with_device`, on the CPU.
 //! `examples/av1toy4m.rs` makes Y4M clips from AV1 streams.
 
+use std::fmt::Write as _;
 use std::io::Write;
 use std::sync::Mutex;
 use std::time::Instant;
@@ -43,15 +44,15 @@ fn sse(a: &Frame, b: &Frame, plane: usize) -> (f64, u64) {
     let mut se = 0f64;
     for y in 0..pl.height {
         for x in 0..pl.width {
-            let d = a.sample(plane, x, y) as f64 - b.sample(plane, x, y) as f64;
+            let d = f64::from(a.sample(plane, x, y)) - f64::from(b.sample(plane, x, y));
             se += d * d;
         }
     }
-    (se, pl.width as u64 * pl.height as u64)
+    (se, u64::from(pl.width) * u64::from(pl.height))
 }
 
 fn psnr(se: f64, n: u64, bd: u32) -> f64 {
-    let maxv = ((1u32 << bd) - 1) as f64;
+    let maxv = f64::from((1u32 << bd) - 1);
     let mse = (se / n as f64).max(1e-10);
     10.0 * (maxv * maxv / mse).log10()
 }
@@ -74,9 +75,7 @@ fn apply(cfg: &mut Config, name: &str, value: &str) {
         "device" => _ = DEVICE.set(n() as usize),
         "film_grain" => cfg.film_grain = n() != 0,
         _ => {
-            if !cfg.tools.set(name, n() as u32) {
-                panic!("unknown setting {name}");
-            }
+            assert!(cfg.tools.set(name, n() as u32), "unknown setting {name}");
         }
     }
 }
@@ -222,8 +221,8 @@ fn bd_rate(base: &[(f64, f64)], test: &[(f64, f64)]) -> f64 {
         let y: Vec<f64> = pts.iter().map(|p| p.0.ln()).collect();
         (
             cubic_fit(&x, &y),
-            x.iter().cloned().fold(f64::MAX, f64::min),
-            x.iter().cloned().fold(f64::MIN, f64::max),
+            x.iter().copied().fold(f64::MAX, f64::min),
+            x.iter().copied().fold(f64::MIN, f64::max),
         )
     };
     let (ca, mina, maxa) = fit(base);
@@ -325,8 +324,9 @@ fn main() {
     let points: Vec<Point> = results.into_iter().map(|r| r.1).collect();
     let mut csv = String::from("clip,q,bytes,psnr_y,psnr_u,psnr_v,psnr_yuv,seconds\n");
     for p in &points {
-        csv += &format!(
-            "{},{},{},{:.4},{:.4},{:.4},{:.4},{:.3}\n",
+        let _ = writeln!(
+            csv,
+            "{},{},{},{:.4},{:.4},{:.4},{:.4},{:.3}",
             p.clip, p.q, p.bytes, p.psnr[0], p.psnr[1], p.psnr[2], p.psnr[3], p.seconds
         );
     }

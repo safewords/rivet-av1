@@ -2,7 +2,10 @@
 //! Walsh-Hadamard transform, and the 2D inverse transform process, as the
 //! butterfly steps of 7.13.2 (bit-exact).
 
-use crate::consts::*;
+use crate::consts::{
+    ADST_ADST, ADST_DCT, ADST_FLIPADST, DCT_ADST, DCT_DCT, DCT_FLIPADST, FLIPADST_ADST,
+    FLIPADST_DCT, FLIPADST_FLIPADST, H_ADST, H_DCT, H_FLIPADST, V_ADST, V_DCT, V_FLIPADST, round2,
+};
 use crate::tables::{COS128_LOOKUP, TRANSFORM_ROW_SHIFT, TX_HEIGHT_LOG2, TX_WIDTH_LOG2};
 
 fn brev(num_bits: u32, x: usize) -> usize {
@@ -17,7 +20,7 @@ fn brev(num_bits: u32, x: usize) -> usize {
 #[inline]
 fn cos128(angle: i32) -> i64 {
     let a = (angle & 255) as usize;
-    (if a <= 64 {
+    i64::from(if a <= 64 {
         COS128_LOOKUP[a]
     } else if a <= 128 {
         -COS128_LOOKUP[128 - a]
@@ -25,7 +28,7 @@ fn cos128(angle: i32) -> i64 {
         -COS128_LOOKUP[a - 128]
     } else {
         COS128_LOOKUP[256 - a]
-    }) as i64
+    })
 }
 
 #[inline]
@@ -65,14 +68,14 @@ impl Lane for i32 {
     }
     #[inline(always)]
     fn rot(a: Self, ca: i32, b: Self, cb: i32) -> Self {
-        round2_12(a as i64 * ca as i64 + b as i64 * cb as i64)
+        round2_12(i64::from(a) * i64::from(ca) + i64::from(b) * i64::from(cb))
     }
     #[inline(always)]
     fn add_sub_clamp(a: Self, b: Self, lo: i32, hi: i32) -> (Self, Self) {
-        let (x, y) = (a as i64, b as i64);
+        let (x, y) = (i64::from(a), i64::from(b));
         (
-            (x + y).clamp(lo as i64, hi as i64) as i32,
-            (x - y).clamp(lo as i64, hi as i64) as i32,
+            (x + y).clamp(i64::from(lo), i64::from(hi)) as i32,
+            (x - y).clamp(i64::from(lo), i64::from(hi)) as i32,
         )
     }
     #[inline(always)]
@@ -81,7 +84,7 @@ impl Lane for i32 {
     }
     #[inline(always)]
     fn scale12(a: Self, c: i32) -> Self {
-        round2_12(a as i64 * c as i64)
+        round2_12(i64::from(a) * i64::from(c))
     }
     #[inline(always)]
     fn mul(a: Self, c: i32) -> Self {
@@ -297,8 +300,8 @@ impl<L: Lane> Tx<'_, L> {
     #[inline(always)]
     fn h(&mut self, a: usize, b: usize, flip: bool, r: u32) {
         let (a, b) = if flip { (b, a) } else { (a, b) };
-        let lo = (-(1i64 << (r - 1))).max(i32::MIN as i64) as i32;
-        let hi = ((1i64 << (r - 1)) - 1).min(i32::MAX as i64) as i32;
+        let lo = (-(1i64 << (r - 1))).max(i64::from(i32::MIN)) as i32;
+        let hi = ((1i64 << (r - 1)) - 1).min(i64::from(i32::MAX)) as i32;
         let (x, y) = L::add_sub_clamp(self.t[a], self.t[b], lo, hi);
         self.t[a] = x;
         self.t[b] = y;
@@ -618,7 +621,7 @@ impl<L: Lane> Tx<'_, L> {
     #[inline(always)]
     fn iidentity(&mut self, n: u32) {
         let len = 1usize << n;
-        for v in self.t[..len].iter_mut() {
+        for v in &mut self.t[..len] {
             *v = match n {
                 2 => L::scale12(*v, 5793),
                 3 => L::mul(*v, 2),
@@ -653,11 +656,16 @@ impl Tx<'_, i32> {
 /// The inverse ADST4 process (7.13.2.6) on one set of four values.
 #[inline(always)]
 fn iadst4(v: &mut [i32; 4]) {
-    let t: [i64; 4] = [v[0] as i64, v[1] as i64, v[2] as i64, v[3] as i64];
     const SINPI_1_9: i64 = 1321;
     const SINPI_2_9: i64 = 2482;
     const SINPI_3_9: i64 = 3344;
     const SINPI_4_9: i64 = 3803;
+    let t: [i64; 4] = [
+        i64::from(v[0]),
+        i64::from(v[1]),
+        i64::from(v[2]),
+        i64::from(v[3]),
+    ];
     let mut s = [0i64; 7];
     s[0] = SINPI_1_9 * t[0];
     s[1] = SINPI_2_9 * t[0];
@@ -765,20 +773,20 @@ fn lines<L: Lane>(t: &mut [L], kind: Kind, n: u32, r: u32) {
         // SAFETY: AVX2 is available.
         return unsafe { lines_avx2(t, kind, n, r) };
     }
-    lines_out(t, kind, n, r)
+    lines_out(t, kind, n, r);
 }
 
 /// [`lines`] without AVX2, and the scalar transforms' one line.
 #[inline(never)]
 fn lines_out<L: Lane>(t: &mut [L], kind: Kind, n: u32, r: u32) {
-    run_lanes(t, kind, n, r)
+    run_lanes(t, kind, n, r);
 }
 
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
 #[inline(never)]
 unsafe fn lines_avx2<L: Lane>(t: &mut [L], kind: Kind, n: u32, r: u32) {
-    run_lanes(t, kind, n, r)
+    run_lanes(t, kind, n, r);
 }
 
 /// One 1D inverse transform, without intermediate clamping (`r` wide
@@ -804,7 +812,7 @@ pub(crate) fn kinds(tx_type: usize) -> (u8, u8) {
     (f(row_kind(tx_type)), f(col_kind(tx_type)))
 }
 
-/// The residual of a DCT_DCT block whose only coefficient is the DC one:
+/// The residual of a `DCT_DCT` block whose only coefficient is the DC one:
 /// every column is the same, and it is returned (`h` entries). The 2D
 /// process (7.13.3) on that input, with what is zero left out: the one row
 /// that is not zero through the row transform, and, its outputs being all
@@ -820,7 +828,7 @@ pub(crate) fn inverse_dct_dc_only(dc: i32, tx_sz: usize, bit_depth: u32) -> Opti
     let col_clamp = (bit_depth + 6).max(16);
     let mut t = [0i32; 64];
     t[0] = if log2w.abs_diff(log2h) == 1 {
-        round2_12(dc as i64 * 2896)
+        round2_12(i64::from(dc) * 2896)
     } else {
         dc
     };
@@ -833,7 +841,7 @@ pub(crate) fn inverse_dct_dc_only(dc: i32, tx_sz: usize, bit_depth: u32) -> Opti
     let mut c = [0i32; 64];
     c[0] = round2(t[0], row_shift).clamp(lo, hi);
     run(&mut c, Kind::Dct, log2h, col_clamp, false, 0);
-    for v in c[..h].iter_mut() {
+    for v in &mut c[..h] {
         *v = round2(*v, 4);
     }
     Some(c)
@@ -855,7 +863,7 @@ pub(crate) fn inverse_transform_2d(
     }
     let rows = (1usize << TX_HEIGHT_LOG2[tx_sz]).min(32);
     let cols = (1usize << TX_WIDTH_LOG2[tx_sz]).min(32);
-    inverse_transform_2d_within(dequant, tx_sz, tx_type, bit_depth, (rows, cols), residual)
+    inverse_transform_2d_within(dequant, tx_sz, tx_type, bit_depth, (rows, cols), residual);
 }
 
 /// [`inverse_transform_2d`] for a block that is not lossless and whose
@@ -875,7 +883,7 @@ pub(crate) fn inverse_transform_2d_within(
         if crate::dsp::avx2() {
             // SAFETY: AVX2 is available.
             unsafe {
-                inverse_transform_2d_avx2(dequant, tx_sz, tx_type, bit_depth, within, residual)
+                inverse_transform_2d_avx2(dequant, tx_sz, tx_type, bit_depth, within, residual);
             };
             return;
         }
@@ -891,7 +899,7 @@ pub(crate) fn inverse_transform_2d_within(
         }
     }
     let _ = within;
-    inverse_transform_2d_scalar(dequant, tx_sz, tx_type, false, bit_depth, residual)
+    inverse_transform_2d_scalar(dequant, tx_sz, tx_type, false, bit_depth, residual);
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -904,7 +912,7 @@ unsafe fn inverse_transform_2d_avx2(
     within: (usize, usize),
     residual: &mut [i32],
 ) {
-    inverse_transform_2d_lanes(dequant, tx_sz, tx_type, bit_depth, within, residual)
+    inverse_transform_2d_lanes(dequant, tx_sz, tx_type, bit_depth, within, residual);
 }
 
 /// The 2D inverse transform eight rows, then eight columns, at a time
@@ -938,16 +946,22 @@ fn inverse_transform_2d_lanes(
     let n = TX_WIDTH_LOG2[tx_sz].max(TX_HEIGHT_LOG2[tx_sz]);
     match n {
         0..=3 => {
-            inverse_transform_2d_lanes_n::<8>(dequant, tx_sz, tx_type, bit_depth, within, residual)
+            inverse_transform_2d_lanes_n::<8>(dequant, tx_sz, tx_type, bit_depth, within, residual);
         }
         4 => {
-            inverse_transform_2d_lanes_n::<16>(dequant, tx_sz, tx_type, bit_depth, within, residual)
+            inverse_transform_2d_lanes_n::<16>(
+                dequant, tx_sz, tx_type, bit_depth, within, residual,
+            );
         }
         5 => {
-            inverse_transform_2d_lanes_n::<32>(dequant, tx_sz, tx_type, bit_depth, within, residual)
+            inverse_transform_2d_lanes_n::<32>(
+                dequant, tx_sz, tx_type, bit_depth, within, residual,
+            );
         }
         _ => {
-            inverse_transform_2d_lanes_n::<64>(dequant, tx_sz, tx_type, bit_depth, within, residual)
+            inverse_transform_2d_lanes_n::<64>(
+                dequant, tx_sz, tx_type, bit_depth, within, residual,
+            );
         }
     }
 }
@@ -999,8 +1013,8 @@ fn inverse_transform_2d_lanes_n<const N: usize>(
             t[..w].fill(0);
             t[..cols].copy_from_slice(src);
             if rect {
-                for v in t[..cols].iter_mut() {
-                    *v = round2_12(*v as i64 * 2896);
+                for v in &mut t[..cols] {
+                    *v = round2_12(i64::from(*v) * 2896);
                 }
             }
             lines(&mut t[..], rk, log2w, row_clamp);
@@ -1026,7 +1040,7 @@ fn inverse_transform_2d_lanes_n<const N: usize>(
             }
             t[cols..w].fill(Lanes::zero());
             if rect {
-                for v in t[..cols].iter_mut() {
+                for v in &mut t[..cols] {
                     *v = Lanes::scale12(*v, 2896);
                 }
             }
@@ -1113,8 +1127,8 @@ pub(crate) fn inverse_transform_2d_scalar(
             t[j] = if j < 32 { src[j] } else { 0 };
         }
         if rect {
-            for v in t[..w].iter_mut() {
-                *v = round2_12(*v as i64 * 2896);
+            for v in &mut t[..w] {
+                *v = round2_12(i64::from(*v) * 2896);
             }
         }
         run(&mut t, rk, log2w, row_clamp, lossless, 2);
@@ -1124,7 +1138,7 @@ pub(crate) fn inverse_transform_2d_scalar(
     }
     let lo = -(1i32 << (col_clamp - 1));
     let hi = (1i32 << (col_clamp - 1)) - 1;
-    for v in residual[..w * h].iter_mut() {
+    for v in &mut residual[..w * h] {
         *v = (*v).clamp(lo, hi);
     }
     for j in 0..w {
@@ -1141,6 +1155,7 @@ pub(crate) fn inverse_transform_2d_scalar(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::consts::{DCT_DCT, IDTX, TX_4X4, TX_SIZES_ALL};
 
     /// The transform eight rows / columns at a time (SIMD where available)
     /// agrees with the reference for every size and type, on coefficients
@@ -1286,7 +1301,7 @@ mod tests {
                 for r in [16u32, 18] {
                     for _ in 0..200 {
                         let mut a = [Lanes::zero(); 64];
-                        for v in a[..1 << n].iter_mut() {
+                        for v in &mut a[..1 << n] {
                             for l in 0..8 {
                                 v.0[l] = rnd(1 << (r - 1)) as i32 - (1 << (r - 2));
                             }

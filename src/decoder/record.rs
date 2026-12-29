@@ -12,9 +12,9 @@
 //! thread (and in the encoder) the tile walker does both as it goes
 //! ([`Pass::Both`]), as the specification writes it.
 
-use crate::consts::*;
+use crate::consts::{LOCALWARP, block_height, block_width};
 use crate::decoder::tile::{Block, TileDecoder};
-use crate::tables::*;
+use crate::tables::{TX_HEIGHT, TX_WIDTH};
 
 /// Which part of decoding a block the tile walker does.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -37,6 +37,10 @@ pub(crate) enum Pass {
 /// A block as its reconstruction needs it: the fields of [`Block`] that
 /// prediction (7.11) and reconstruction (7.12.3) read, in their ranges.
 #[derive(Clone, Copy, Default)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "the specification's flags, each by its own name"
+)]
 pub(crate) struct BlockRec {
     mi_row: u16,
     mi_col: u16,
@@ -187,16 +191,16 @@ impl TileDecoder<'_, '_> {
         let (bw, bh) = (block_width(b.mi_size), block_height(b.mi_size));
         if b.palette_size_y > 0 {
             rec.words
-                .extend(b.palette_colors_y.iter().map(|&c| c as i32));
+                .extend(b.palette_colors_y.iter().map(|&c| i32::from(c)));
             for row in &self.color_map_y[..bh] {
                 rec.bytes.extend_from_slice(&row[..bw]);
             }
         }
         if b.palette_size_uv > 0 {
             rec.words
-                .extend(b.palette_colors_u.iter().map(|&c| c as i32));
+                .extend(b.palette_colors_u.iter().map(|&c| i32::from(c)));
             rec.words
-                .extend(b.palette_colors_v.iter().map(|&c| c as i32));
+                .extend(b.palette_colors_v.iter().map(|&c| i32::from(c)));
             let (uw, uh) = palette_uv_size(bw, bh, self.f.ssx, self.f.ssy);
             for row in &self.color_map_uv[..uh] {
                 rec.bytes.extend_from_slice(&row[..uw]);
@@ -230,27 +234,27 @@ impl TileDecoder<'_, '_> {
             wedge_interintra: r.wedge_interintra,
             y_mode: r.y_mode as usize,
             uv_mode: r.uv_mode as usize,
-            angle_delta_y: r.angle_delta_y as i32,
-            angle_delta_uv: r.angle_delta_uv as i32,
+            angle_delta_y: i32::from(r.angle_delta_y),
+            angle_delta_uv: i32::from(r.angle_delta_uv),
             filter_intra_mode: r.filter_intra_mode as usize,
-            cfl_alpha_u: r.cfl_alpha_u as i32,
-            cfl_alpha_v: r.cfl_alpha_v as i32,
+            cfl_alpha_u: i32::from(r.cfl_alpha_u),
+            cfl_alpha_v: i32::from(r.cfl_alpha_v),
             palette_size_y: r.palette_size_y as usize,
             palette_size_uv: r.palette_size_uv as usize,
-            ref_frame: [r.ref_frame[0] as i32, r.ref_frame[1] as i32],
+            ref_frame: [i32::from(r.ref_frame[0]), i32::from(r.ref_frame[1])],
             mv: r.mv,
             interintra_mode: r.interintra_mode as usize,
             wedge_index: r.wedge_index as usize,
             wedge_sign: r.wedge_sign as usize,
             mask_type: r.mask_type as usize,
-            motion_mode: r.motion_mode as u32,
-            compound_type: r.compound_type as u32,
+            motion_mode: u32::from(r.motion_mode),
+            compound_type: u32::from(r.compound_type),
             tx_size: r.tx_size as usize,
             segment_id: r.segment_id as usize,
             num_samples: r.num_samples as usize,
             ..Block::default()
         };
-        self.current_q_index = r.q_index as i32;
+        self.current_q_index = i32::from(r.q_index);
         let rec = &self.rec;
         let cur = &mut self.cursor;
         let (bw, bh) = (block_width(self.b.mi_size), block_height(self.b.mi_size));
@@ -264,7 +268,7 @@ impl TileDecoder<'_, '_> {
         };
         if self.b.palette_size_y > 0 {
             self.b.palette_colors_y = colors(cur);
-            for row in self.color_map_y[..bh].iter_mut() {
+            for row in &mut self.color_map_y[..bh] {
                 row[..bw].copy_from_slice(&rec.bytes[cur.byte..cur.byte + bw]);
                 cur.byte += bw;
             }
@@ -273,13 +277,13 @@ impl TileDecoder<'_, '_> {
             self.b.palette_colors_u = colors(cur);
             self.b.palette_colors_v = colors(cur);
             let (uw, uh) = palette_uv_size(bw, bh, self.f.ssx, self.f.ssy);
-            for row in self.color_map_uv[..uh].iter_mut() {
+            for row in &mut self.color_map_uv[..uh] {
                 row[..uw].copy_from_slice(&rec.bytes[cur.byte..cur.byte + uw]);
                 cur.byte += uw;
             }
         }
         if self.b.motion_mode == LOCALWARP {
-            for cand in self.b.cand_list[..self.b.num_samples.min(8)].iter_mut() {
+            for cand in &mut self.b.cand_list[..self.b.num_samples.min(8)] {
                 cand.copy_from_slice(&rec.words[cur.word..cur.word + 4]);
                 cur.word += 4;
             }
@@ -289,10 +293,10 @@ impl TileDecoder<'_, '_> {
     /// Predicts and reconstructs block `i` of the row's record: the second
     /// half of `decode_block()`, the first being what
     /// [`Self::record_block`] followed.
-    pub(crate) fn replay_block(&mut self, i: usize) -> crate::Result<()> {
+    pub(crate) fn replay_block(&mut self, i: usize) {
         self.load_block(i);
         self.compute_prediction();
-        self.residual()
+        self.residual();
     }
 
     /// Starts replaying the row's record from its beginning.
@@ -320,18 +324,15 @@ impl TileDecoder<'_, '_> {
             });
             return;
         }
-        let (rows, cols) = match dequantised {
-            Some((rows, cols)) => {
-                for row in self.dequant.as_chunks::<64>().0[..rows].iter() {
-                    rec.coefs.extend_from_slice(&row[..cols]);
-                }
-                (rows, cols)
+        let (rows, cols) = if let Some((rows, cols)) = dequantised {
+            for row in &self.dequant.as_chunks::<64>().0[..rows] {
+                rec.coefs.extend_from_slice(&row[..cols]);
             }
-            None => {
-                let n = TX_WIDTH[tx_sz].min(32) * TX_HEIGHT[tx_sz].min(32);
-                rec.coefs.extend_from_slice(&self.quant[..n]);
-                (0, 0)
-            }
+            (rows, cols)
+        } else {
+            let n = TX_WIDTH[tx_sz].min(32) * TX_HEIGHT[tx_sz].min(32);
+            rec.coefs.extend_from_slice(&self.quant[..n]);
+            (0, 0)
         };
         rec.txs.push(TxRec {
             eob: eob as u16,
@@ -363,7 +364,7 @@ impl TileDecoder<'_, '_> {
         // it: zero wherever the inverse transform may read (whole groups
         // of eight rows), the coefficients over them.
         let dq = self.dequant.as_chunks_mut::<64>().0;
-        for row in dq[..th.next_multiple_of(8)].iter_mut() {
+        for row in &mut dq[..th.next_multiple_of(8)] {
             row[..tw].fill(0);
         }
         for (row, src) in dq[..rows]

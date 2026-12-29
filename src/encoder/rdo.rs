@@ -20,11 +20,18 @@
 use std::collections::VecDeque;
 
 use crate::Result;
-use crate::consts::*;
+use crate::consts::{
+    BLOCK_4X4, BLOCK_8X8, BLOCK_32X32, BLOCK_INVALID, INTRA_FRAME, MAX_VARTX_DEPTH, PARTITION_HORZ,
+    PARTITION_NONE, PARTITION_SPLIT, PARTITION_VERT, TX_4X4, TX_MODE_SELECT, block_height,
+    block_width,
+};
 use crate::decoder::state::Mi;
 use crate::decoder::tile::{PARTITION_CODED, Plan, TileDecoder};
 use crate::encoder::inter::ProbeFrom;
-use crate::tables::*;
+use crate::tables::{
+    MAX_TX_DEPTH, MAX_TX_SIZE_RECT, NUM_4X4_BLOCKS_HIGH, NUM_4X4_BLOCKS_WIDE, PARTITION_SUBSIZE,
+    SPLIT_TX_SIZE,
+};
 
 /// One decision, in coding order.
 #[derive(Clone, Copy, Debug)]
@@ -558,11 +565,11 @@ impl TileDecoder<'_, '_> {
                 });
                 none_flat = self.rdo().nonzero == 0;
                 // Or one whose cost per sample is low already.
-                let thr = if b_size >= BLOCK_32X32 {
+                let thr = f64::from(if b_size >= BLOCK_32X32 {
                     tools.split_threshold
                 } else {
                     tools.split_threshold_small
-                } as f64;
+                });
                 if thr > 0.0 {
                     let area = (block_width(b_size) * block_height(b_size)) as f64;
                     let lambda = self.enc.as_ref().expect("encode mode").rd_lambda;
@@ -744,7 +751,8 @@ impl TileDecoder<'_, '_> {
         // little per sample: `Tools::inter_tool_threshold`.)
         let area = (block_width(size) * block_height(size)) as f64;
         let rd_lambda = self.enc.as_ref().expect("encode mode").rd_lambda;
-        let worth = inter_best.0 >= tools.inter_tool_threshold as f64 / 100.0 * rd_lambda * area;
+        let worth =
+            inter_best.0 >= f64::from(tools.inter_tool_threshold) / 100.0 * rd_lambda * area;
         if inter_best.0 < f64::MAX && tools.inter_tools() && (worth || tools.force_inter_tool != 0)
         {
             let from = ProbeFrom {
@@ -857,6 +865,10 @@ impl TileDecoder<'_, '_> {
                 }
             }
         }
+        #[allow(
+            clippy::float_cmp,
+            reason = "the cost of one trial against a copy of it, not two sums"
+        )]
         match post {
             // (`best` is the first trial of its cost, as `post` is.)
             Some(q) if q.cost == best.0 => {

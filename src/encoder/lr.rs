@@ -7,7 +7,10 @@
 //! boundary rows come from the deblocked frame), so the error of a choice
 //! is the error the decoder's output will have.
 
-use crate::consts::*;
+use crate::consts::{
+    RESTORE_NONE, RESTORE_SGRPROJ, RESTORE_SWITCHABLE, RESTORE_WIENER, SGRPROJ_PRJ_BITS,
+    SGRPROJ_RST_BITS, round2,
+};
 use crate::decoder::FrameCtx;
 use crate::decoder::parallel_map;
 use crate::decoder::postfilter::{
@@ -16,7 +19,9 @@ use crate::decoder::postfilter::{
 };
 use crate::decoder::state::FrameBuf;
 use crate::dsp::enc::sse_row;
-use crate::tables::*;
+use crate::tables::{
+    SGR_PARAMS, SGRPROJ_XQD_MAX, SGRPROJ_XQD_MIN, WIENER_TAPS_MAX, WIENER_TAPS_MIN,
+};
 
 pub(crate) use crate::decoder::tile::LrChoice;
 
@@ -123,23 +128,20 @@ pub(crate) fn search(
             let mut total = 0u64;
             for (ctx, y0, h) in &rects {
                 let st = stride[plane];
-                match params {
-                    Some(p) => {
-                        lr_window(ctx, x0, *y0, w, *h, buf);
-                        restore_rect_from_window(f, ctx, x0, *y0, w, *h, p, buf);
-                        for i in 0..*h {
-                            let so = (*y0 as usize + i) * st + x0 as usize;
-                            total += sse_row(&buf.out[i * w..(i + 1) * w], &src[plane][so..so + w]);
-                        }
+                if let Some(p) = params {
+                    lr_window(ctx, x0, *y0, w, *h, buf);
+                    restore_rect_from_window(f, ctx, x0, *y0, w, *h, p, buf);
+                    for i in 0..*h {
+                        let so = (*y0 as usize + i) * st + x0 as usize;
+                        total += sse_row(&buf.out[i * w..(i + 1) * w], &src[plane][so..so + w]);
                     }
-                    None => {
-                        let pl = ctx.cdef;
-                        for i in 0..*h {
-                            let y = *y0 as usize + i;
-                            let so = y * st + x0 as usize;
-                            let co = y * pl.stride + x0 as usize;
-                            total += sse_row(&pl.data[co..co + w], &src[plane][so..so + w]);
-                        }
+                } else {
+                    let pl = ctx.cdef;
+                    for i in 0..*h {
+                        let y = *y0 as usize + i;
+                        let so = y * st + x0 as usize;
+                        let co = y * pl.stride + x0 as usize;
+                        total += sse_row(&pl.data[co..co + w], &src[plane][so..so + w]);
                     }
                 }
             }
@@ -242,7 +244,7 @@ fn fit_wiener(
     buf: &mut LrBuffers,
 ) -> [[i32; 3]; 2] {
     // Chroma filters have no outermost tap.
-    let first = if plane == 0 { 0 } else { 1 };
+    let first = usize::from(plane != 0);
     let ww = w + 2 * LRB;
     // Coefficients as fractions of 128: index 0 outermost.
     let mut hc = [0f64; 3];
@@ -260,7 +262,7 @@ fn fit_wiener(
         for (ctx, y0, h) in rects {
             lr_window(ctx, x0, *y0, w, *h, buf);
             let win = &buf.win;
-            let at = |r: usize, c: usize| win[r * ww + c] as f64;
+            let at = |r: usize, c: usize| f64::from(win[r * ww + c]);
             // The other direction at (r, c).
             let filtered = |r: usize, c: usize| {
                 let center = at(r, c);
@@ -304,7 +306,7 @@ fn fit_wiener(
                             pre[(i + LRB) * ww + j + t]
                         }
                     });
-                    let target = src[plane][so + j] as f64 - line[3];
+                    let target = f64::from(src[plane][so + j]) - line[3];
                     let d: [f64; 3] =
                         std::array::from_fn(|k| line[k] + line[6 - k] - 2.0 * line[3]);
                     for a in first..3 {
@@ -372,19 +374,20 @@ fn fit_sgr(
         for i in (0..*h).step_by(step) {
             let so = (*y0 as usize + i) * stride[plane] + x0 as usize;
             for j in (0..w).step_by(step) {
-                let u = ((ctx.cdef.get(x0 as usize + j, *y0 as usize + i) as i32)
-                    << SGRPROJ_RST_BITS) as f64;
+                let u = f64::from(
+                    i32::from(ctx.cdef.get(x0 as usize + j, *y0 as usize + i)) << SGRPROJ_RST_BITS,
+                );
                 let a = if r0 != 0 {
-                    buf.flt[0][i * w + j] as f64 - u
+                    f64::from(buf.flt[0][i * w + j]) - u
                 } else {
                     0.0
                 };
                 let b = if r1 != 0 {
-                    buf.flt[1][i * w + j] as f64 - u
+                    f64::from(buf.flt[1][i * w + j]) - u
                 } else {
                     0.0
                 };
-                let t = 128.0 * (((src[plane][so + j] as i32) << SGRPROJ_RST_BITS) as f64 - u);
+                let t = 128.0 * (f64::from(i32::from(src[plane][so + j]) << SGRPROJ_RST_BITS) - u);
                 m[0][0] += a * a;
                 m[0][1] += a * b;
                 m[1][1] += b * b;
@@ -424,7 +427,7 @@ fn fit_sgr(
             let so = (*y0 as usize + i) * stride[plane] + x0 as usize;
             for j in 0..w {
                 let u =
-                    (ctx.cdef.get(x0 as usize + j, *y0 as usize + i) as i32) << SGRPROJ_RST_BITS;
+                    i32::from(ctx.cdef.get(x0 as usize + j, *y0 as usize + i)) << SGRPROJ_RST_BITS;
                 let mut val = w1 * u;
                 val += if r0 != 0 {
                     w0 * flt[0][i * w + j]
@@ -437,7 +440,7 @@ fn fit_sgr(
                     w2 * u
                 };
                 let out = round2(val, (SGRPROJ_RST_BITS + SGRPROJ_PRJ_BITS) as u32).clamp(0, maxv);
-                let d = out as i64 - src[plane][so + j] as i64;
+                let d = i64::from(out) - i64::from(src[plane][so + j]);
                 sse += (d * d) as u64;
             }
         }

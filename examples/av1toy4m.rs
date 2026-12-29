@@ -2,7 +2,9 @@
 //! file: the sources of the encoder's rate-distortion measurements
 //! (`examples/av1_rdcurve.rs`) come from here.
 //!
+//! ```text
 //! cargo run --release --example av1toy4m -- input.{ivf,mp4} output.y4m [max_frames] [crop WxH]
+//! ```
 //!
 //! With `crop`, the centre `W`x`H` of every frame is kept.
 

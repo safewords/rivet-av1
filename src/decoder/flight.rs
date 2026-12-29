@@ -167,6 +167,7 @@ impl Decoder {
     }
 
     /// The number of units queued whose result has not been taken.
+    #[must_use]
     pub fn queued(&self) -> usize {
         self.units.queue.len()
     }
@@ -207,11 +208,11 @@ impl Decoder {
         self.shown.clear();
         self.hdr = HdrMetadata::default();
         self.grounded = 0;
-        self.recovery = Default::default();
+        self.recovery = super::recovery::Recovery::default();
         self.discard = false;
         self.loss_pending = false;
         self.unit_error = None;
-        self.rates = Default::default();
+        self.rates = super::conformance::Rates::default();
     }
 
     /// Whether the next unit is flown: several frames may be in flight on

@@ -375,7 +375,7 @@ impl EncPicture {
     pub unsafe fn todo_item(&self, again: bool, i: u32) -> Option<(u32, u32)> {
         // SAFETY: the state, and as many units as it says.
         unsafe {
-            if i >= (*self.state).todo[again as usize] {
+            if i >= (*self.state).todo[usize::from(again)] {
                 return None;
             }
             let from = if again { LEVELS * self.units() } else { 0 };
@@ -393,7 +393,7 @@ impl EncPicture {
         let n = 1u32 << level;
         // SAFETY: the state's count, and places that are this block's.
         unsafe {
-            let count = AtomicU32::from_ptr(&raw mut (*self.state).todo[again as usize]);
+            let count = AtomicU32::from_ptr(&raw mut (*self.state).todo[usize::from(again)]);
             let mut to = count.fetch_add(n * n, Ordering::Relaxed);
             if again {
                 to += LEVELS * self.units();
@@ -443,6 +443,10 @@ pub fn mv_yx(v: u32) -> (i32, i32) {
 
 /// About the bits of a component of a vector's difference, in eighths:
 /// `3 + 2 log2( |d| / 2 + 1 )`, or 1 for none.
+#[allow(
+    clippy::manual_ilog2,
+    reason = "a kernel: `ilog2` has a panic for 0, which `v` never is"
+)]
 #[inline(always)]
 fn component_bits(d: i32) -> f32 {
     if d == 0 {

@@ -4,17 +4,44 @@
 //! prediction in `mvpred`.
 
 use crate::cdf::{CdfContext, palette_color_cdf};
-use crate::consts::*;
+use crate::consts::{
+    ALTREF_FRAME, ALTREF2_FRAME, BIDIR_COMP_REFERENCE, BILINEAR, BLOCK_4X4, BLOCK_8X8, BLOCK_32X32,
+    BLOCK_64X64, BLOCK_128X128, BLOCK_INVALID, BWDREF_FRAME, CFL_SIGN_NEG, CFL_SIGN_POS,
+    CFL_SIGN_ZERO, CLASS0_SIZE, COMP_NEWMV_CTXS, COMPOUND_AVERAGE, COMPOUND_DIFFWTD,
+    COMPOUND_DISTANCE, COMPOUND_INTRA, COMPOUND_WEDGE, D67_PRED, DC_PRED, DELTA_LF_SMALL,
+    DELTA_Q_SMALL, EIGHTTAP, FRAME_LF_COUNT, GLOBAL_GLOBALMV, GLOBALMV, GOLDEN_FRAME, INTRA_FRAME,
+    INTRABC_DELAY_PIXELS, LAST_FRAME, LAST2_FRAME, LAST3_FRAME, LOCALWARP, MAX_ANGLE_DELTA,
+    MAX_LOOP_FILTER, MAX_VARTX_DEPTH, MI_SIZE, MV_INTRABC_CONTEXT, MV_JOINT_HNZVNZ, MV_JOINT_HNZVZ,
+    MV_JOINT_HZVNZ, NEAR_NEARMV, NEAR_NEWMV, NEAREST_NEARESTMV, NEAREST_NEWMV, NEARESTMV, NEARMV,
+    NEW_NEARESTMV, NEW_NEARMV, NEW_NEWMV, NEWMV, NONE, OBMC, PALETTE_COLORS, PALETTE_NUM_NEIGHBORS,
+    PARTITION_HORZ, PARTITION_HORZ_4, PARTITION_HORZ_A, PARTITION_HORZ_B, PARTITION_NONE,
+    PARTITION_SPLIT, PARTITION_VERT, PARTITION_VERT_4, PARTITION_VERT_A, PARTITION_VERT_B,
+    RESTORE_NONE, RESTORE_SGRPROJ, RESTORE_WIENER, SEG_LVL_GLOBALMV, SEG_LVL_REF_FRAME,
+    SEG_LVL_SKIP, SGRPROJ_PARAMS_BITS, SGRPROJ_PRJ_BITS, SGRPROJ_PRJ_SUBEXP_K, SIMPLE, SWITCHABLE,
+    TRANSLATION, TX_4X4, TX_MODE_SELECT, TX_SIZES, TX_SIZES_ALL, UNIDIR_COMP_REFERENCE,
+    UV_CFL_PRED, V_PRED, block_height, block_width, clip3,
+};
 use crate::decoder::FrameCtx;
 use crate::decoder::record::Pass;
 use crate::decoder::state::{Mi, Mv};
 use crate::symbol::{Coder, SymbolDecoder};
-use crate::tables::*;
+use crate::tables::{
+    COMPOUND_MODE_CTX_MAP, DEFAULT_INTRA_FRAME_Y_MODE_CDF, INTRA_MODE_CONTEXT, MAX_TX_DEPTH,
+    MAX_TX_SIZE_RECT, MI_HEIGHT_LOG2, MI_WIDTH_LOG2, NUM_4X4_BLOCKS_HIGH, NUM_4X4_BLOCKS_WIDE,
+    PALETTE_COLOR_CONTEXT, PALETTE_COLOR_HASH_MULTIPLIERS, PARTITION_SUBSIZE, SGR_PARAMS,
+    SGRPROJ_XQD_MAX, SGRPROJ_XQD_MID, SGRPROJ_XQD_MIN, SIZE_GROUP, SPLIT_TX_SIZE, SUBSAMPLED_SIZE,
+    TX_HEIGHT, TX_SIZE_SQR_UP, TX_WIDTH, WEDGE_BITS, WIENER_TAPS_K, WIENER_TAPS_MAX,
+    WIENER_TAPS_MID, WIENER_TAPS_MIN,
+};
 use crate::{Error, Result};
 
 /// The block-level variables of the syntax (`MiRow`, `YMode`, `RefFrame`,
 /// ...), reset for each block.
 #[derive(Clone, Default)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "the specification's flags, each by its own name"
+)]
 pub(crate) struct Block {
     pub(crate) mi_row: usize,
     pub(crate) mi_col: usize,
@@ -103,6 +130,10 @@ pub(crate) struct LrChoice {
 /// The encoder's decisions for one block, planted before the syntax codes
 /// them (encode mode). Unused when decoding.
 #[derive(Clone, Copy, Default, Debug)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "the specification's flags, each by its own name"
+)]
 pub(crate) struct Plan {
     pub(crate) skip: bool,
     /// Skip mode: the block predicted from the frame's two skip mode
@@ -314,8 +345,8 @@ impl<'a, 'b> TileDecoder<'a, 'b> {
             plane_tx_type: 0,
             pred_bufs: [Vec::new(), Vec::new()],
             pass: crate::decoder::record::Pass::Both,
-            rec: Default::default(),
-            cursor: Default::default(),
+            rec: super::record::RowRecord::default(),
+            cursor: super::record::Cursor::default(),
             band_top: [0; 3],
             above_line: Default::default(),
             sbs_done: 0,
@@ -384,7 +415,7 @@ impl<'a, 'b> TileDecoder<'a, 'b> {
     /// `record.rs`): the superblocks of the row at `r` (in 4x4 units),
     /// into the row's record. `begin_tile` comes before the first row.
     pub(crate) fn parse_sb_row(&mut self, r: usize) -> Result<()> {
-        debug_assert!(self.pass == Pass::Parse);
+        debug_assert_eq!(self.pass, Pass::Parse);
         self.rec.clear();
         self.begin_sb_row();
         let sb4 = self.sb_size4();
@@ -513,14 +544,14 @@ impl<'a, 'b> TileDecoder<'a, 'b> {
         // The encoder's choice for the unit (encode mode).
         let planned = self.planned_lr(plane, idx);
         let restoration_type = if frt == RESTORE_WIENER {
-            let p = (planned.t == RESTORE_WIENER) as usize;
+            let p = usize::from(planned.t == RESTORE_WIENER);
             if self.sd.symbol(&mut self.cdf.use_wiener, p) != 0 {
                 RESTORE_WIENER
             } else {
                 RESTORE_NONE
             }
         } else if frt == RESTORE_SGRPROJ {
-            let p = (planned.t == RESTORE_SGRPROJ) as usize;
+            let p = usize::from(planned.t == RESTORE_SGRPROJ);
             if self.sd.symbol(&mut self.cdf.use_sgrproj, p) != 0 {
                 RESTORE_SGRPROJ
             } else {
@@ -555,7 +586,7 @@ impl<'a, 'b> TileDecoder<'a, 'b> {
                 }
             }
         } else if restoration_type == RESTORE_SGRPROJ {
-            let set = self.sd.literal(SGRPROJ_PARAMS_BITS, planned.set as u32) as usize;
+            let set = self.sd.literal(SGRPROJ_PARAMS_BITS, u32::from(planned.set)) as usize;
             self.f.lr[plane].sgr_set[idx] = set as u8;
             for i in 0..2 {
                 let radius = SGR_PARAMS[set][i * 2];
@@ -641,7 +672,7 @@ impl<'a, 'b> TileDecoder<'a, 'b> {
                     .ns((num_syms - mk) as u32, (planned - mk).max(0) as u32)
                     as i32
                     + mk;
-            } else if self.sd.literal(1, (planned >= mk + a) as u32) != 0 {
+            } else if self.sd.literal(1, u32::from(planned >= mk + a)) != 0 {
                 i += 1;
                 mk += a;
             } else {
@@ -679,7 +710,7 @@ impl<'a, 'b> TileDecoder<'a, 'b> {
         } else if has_cols {
             let (bsl, ctx) = self.partition_ctx(r, c, b_size, avail_u, avail_l);
             let pc = partition_cdf(&mut self.cdf, bsl, ctx);
-            let p = |i: usize| pc[i] as i32 - if i > 0 { pc[i - 1] as i32 } else { 0 };
+            let p = |i: usize| i32::from(pc[i]) - if i > 0 { i32::from(pc[i - 1]) } else { 0 };
             let mut psum = p(PARTITION_VERT)
                 + p(PARTITION_SPLIT)
                 + p(PARTITION_HORZ_A)
@@ -691,7 +722,7 @@ impl<'a, 'b> TileDecoder<'a, 'b> {
             let mut cdf = [((1 << 15) - psum) as u16, 1 << 15, 0];
             if self
                 .sd
-                .symbol(&mut cdf, (planned == PARTITION_SPLIT) as usize)
+                .symbol(&mut cdf, usize::from(planned == PARTITION_SPLIT))
                 != 0
             {
                 PARTITION_SPLIT
@@ -701,7 +732,7 @@ impl<'a, 'b> TileDecoder<'a, 'b> {
         } else if has_rows {
             let (bsl, ctx) = self.partition_ctx(r, c, b_size, avail_u, avail_l);
             let pc = partition_cdf(&mut self.cdf, bsl, ctx);
-            let p = |i: usize| pc[i] as i32 - if i > 0 { pc[i - 1] as i32 } else { 0 };
+            let p = |i: usize| i32::from(pc[i]) - if i > 0 { i32::from(pc[i - 1]) } else { 0 };
             let mut psum = p(PARTITION_HORZ)
                 + p(PARTITION_SPLIT)
                 + p(PARTITION_HORZ_A)
@@ -713,7 +744,7 @@ impl<'a, 'b> TileDecoder<'a, 'b> {
             let mut cdf = [((1 << 15) - psum) as u16, 1 << 15, 0];
             if self
                 .sd
-                .symbol(&mut cdf, (planned == PARTITION_SPLIT) as usize)
+                .symbol(&mut cdf, usize::from(planned == PARTITION_SPLIT))
                 != 0
             {
                 PARTITION_SPLIT
@@ -797,7 +828,7 @@ impl<'a, 'b> TileDecoder<'a, 'b> {
         let bsl = MI_WIDTH_LOG2[b_size];
         let above = avail_u && MI_WIDTH_LOG2[self.mi(r - 1, c).mi_size as usize] < bsl;
         let left = avail_l && MI_HEIGHT_LOG2[self.mi(r, c - 1).mi_size as usize] < bsl;
-        (bsl, left as usize * 2 + above as usize)
+        (bsl, usize::from(left) * 2 + usize::from(above))
     }
 
     /// `decode_block( r, c, subSize )`.
@@ -805,7 +836,7 @@ impl<'a, 'b> TileDecoder<'a, 'b> {
         if self.decode_block_prediction(r, c, sub_size)? {
             return Ok(());
         }
-        self.residual()?;
+        self.residual();
         let bw4 = NUM_4X4_BLOCKS_WIDE[sub_size];
         let bh4 = NUM_4X4_BLOCKS_HIGH[sub_size];
         let cols = self.f.ms;
@@ -996,13 +1027,11 @@ impl<'a, 'b> TileDecoder<'a, 'b> {
         self.read_delta_lf();
         self.read_deltas = false;
         self.b.ref_frame = [INTRA_FRAME, NONE];
-        self.b.use_intrabc = if self.f.hdr.allow_intrabc {
-            self.sd
-                .symbol(&mut self.cdf.intrabc, self.plan.use_intrabc as usize)
-                != 0
-        } else {
-            false
-        };
+        self.b.use_intrabc = self.f.hdr.allow_intrabc
+            && self
+                .sd
+                .symbol(&mut self.cdf.intrabc, usize::from(self.plan.use_intrabc))
+                != 0;
         if self.b.use_intrabc {
             let b = &mut self.b;
             b.is_inter = true;
@@ -1086,17 +1115,17 @@ impl<'a, 'b> TileDecoder<'a, 'b> {
         let (r, c) = (self.b.mi_row, self.b.mi_col);
         let cols = self.f.ms;
         let prev_ul: i32 = if self.b.avail_u && self.b.avail_l {
-            self.f.segment_ids[(r - 1) * cols + c - 1] as i32
+            i32::from(self.f.segment_ids[(r - 1) * cols + c - 1])
         } else {
             -1
         };
         let prev_u: i32 = if self.b.avail_u {
-            self.f.segment_ids[(r - 1) * cols + c] as i32
+            i32::from(self.f.segment_ids[(r - 1) * cols + c])
         } else {
             -1
         };
         let prev_l: i32 = if self.b.avail_l {
-            self.f.segment_ids[r * cols + c - 1] as i32
+            i32::from(self.f.segment_ids[r * cols + c - 1])
         } else {
             -1
         };
@@ -1116,10 +1145,8 @@ impl<'a, 'b> TileDecoder<'a, 'b> {
                 0
             } else if prev_ul == prev_u && prev_ul == prev_l {
                 2
-            } else if prev_ul == prev_u || prev_ul == prev_l || prev_u == prev_l {
-                1
             } else {
-                0
+                usize::from(prev_ul == prev_u || prev_ul == prev_l || prev_u == prev_l)
             };
             let s = self.sd.read_symbol(&mut self.cdf.segment_id[ctx]) as i32;
             let max = self.f.hdr.last_active_seg_id as i32 + 1;
@@ -1144,15 +1171,15 @@ impl<'a, 'b> TileDecoder<'a, 'b> {
         } else {
             let mut ctx = 0;
             if self.b.avail_u {
-                ctx += self.mi(self.b.mi_row - 1, self.b.mi_col).skip_mode as usize;
+                ctx += usize::from(self.mi(self.b.mi_row - 1, self.b.mi_col).skip_mode);
             }
             if self.b.avail_l {
-                ctx += self.mi(self.b.mi_row, self.b.mi_col - 1).skip_mode as usize;
+                ctx += usize::from(self.mi(self.b.mi_row, self.b.mi_col - 1).skip_mode);
             }
-            self.b.skip_mode = self
-                .sd
-                .symbol(&mut self.cdf.skip_mode[ctx], self.plan.skip_mode as usize)
-                != 0;
+            self.b.skip_mode = self.sd.symbol(
+                &mut self.cdf.skip_mode[ctx],
+                usize::from(self.plan.skip_mode),
+            ) != 0;
         }
     }
 
@@ -1162,14 +1189,14 @@ impl<'a, 'b> TileDecoder<'a, 'b> {
         } else {
             let mut ctx = 0;
             if self.b.avail_u {
-                ctx += self.mi(self.b.mi_row - 1, self.b.mi_col).skip as usize;
+                ctx += usize::from(self.mi(self.b.mi_row - 1, self.b.mi_col).skip);
             }
             if self.b.avail_l {
-                ctx += self.mi(self.b.mi_row, self.b.mi_col - 1).skip as usize;
+                ctx += usize::from(self.mi(self.b.mi_row, self.b.mi_col - 1).skip);
             }
             self.b.skip = self
                 .sd
-                .symbol(&mut self.cdf.skip[ctx], self.plan.skip as usize)
+                .symbol(&mut self.cdf.skip[ctx], usize::from(self.plan.skip))
                 != 0;
         }
     }
@@ -1217,12 +1244,12 @@ impl<'a, 'b> TileDecoder<'a, 'b> {
             self.sd
                 .symbol(&mut self.cdf.delta_q, abs.min(DELTA_Q_SMALL) as usize);
             if abs >= DELTA_Q_SMALL {
-                let rem_bits = 31 - (abs - 1).leading_zeros();
+                let rem_bits = (abs - 1).ilog2();
                 self.sd.literal(3, rem_bits - 1);
                 self.sd.literal(rem_bits, abs - 1 - (1 << rem_bits));
             }
             if abs != 0 {
-                self.sd.literal(1, (reduced < 0) as u32);
+                self.sd.literal(1, u32::from(reduced < 0));
                 self.current_q_index = clip3(
                     1,
                     255,
@@ -1329,21 +1356,21 @@ impl<'a, 'b> TileDecoder<'a, 'b> {
         let signs = self.sd.symbol(&mut self.cdf.cfl_sign, planned_signs) as u32;
         let sign_u = (signs + 1) / 3;
         let sign_v = (signs + 1) % 3;
-        if sign_u != CFL_SIGN_ZERO {
+        if sign_u == CFL_SIGN_ZERO {
+            self.b.cfl_alpha_u = 0;
+        } else {
             let ctx = ((sign_u - 1) * 3 + sign_v) as usize;
             let p = (pu.unsigned_abs().max(1) - 1) as usize;
             let a = self.sd.symbol(&mut self.cdf.cfl_alpha[ctx], p) as i32 + 1;
             self.b.cfl_alpha_u = if sign_u == CFL_SIGN_NEG { -a } else { a };
-        } else {
-            self.b.cfl_alpha_u = 0;
         }
-        if sign_v != CFL_SIGN_ZERO {
+        if sign_v == CFL_SIGN_ZERO {
+            self.b.cfl_alpha_v = 0;
+        } else {
             let ctx = ((sign_v - 1) * 3 + sign_u) as usize;
             let p = (pv.unsigned_abs().max(1) - 1) as usize;
             let a = self.sd.symbol(&mut self.cdf.cfl_alpha[ctx], p) as i32 + 1;
             self.b.cfl_alpha_v = if sign_v == CFL_SIGN_NEG { -a } else { a };
-        } else {
-            self.b.cfl_alpha_v = 0;
         }
     }
 
@@ -1356,7 +1383,7 @@ impl<'a, 'b> TileDecoder<'a, 'b> {
             && block_width(ms).max(block_height(ms)) <= 32
         {
             // (Encode mode: the planned filter.)
-            let planned = self.plan.use_filter_intra as usize;
+            let planned = usize::from(self.plan.use_filter_intra);
             self.b.use_filter_intra = self.sd.symbol(&mut self.cdf.filter_intra[ms], planned) != 0;
             if self.b.use_filter_intra {
                 let mode = self.plan.filter_intra_mode as usize;
@@ -1383,7 +1410,7 @@ impl<'a, 'b> TileDecoder<'a, 'b> {
             let pc = self.plan.palette_colors;
             let has_palette_y = self.sd.symbol(
                 &mut self.cdf.palette_y_mode[bsize_ctx][ctx],
-                (pn >= 2) as usize,
+                usize::from(pn >= 2),
             ) != 0;
             if has_palette_y {
                 let n = self.sd.symbol(
@@ -1403,26 +1430,26 @@ impl<'a, 'b> TileDecoder<'a, 'b> {
                     i += 1;
                 }
                 if idx < n {
-                    colors[idx] = self.sd.literal(bit_depth, pc[0] as u32) as u16;
+                    colors[idx] = self.sd.literal(bit_depth, u32::from(pc[0])) as u16;
                     idx += 1;
                 }
                 let mut palette_bits = 0;
                 if idx < n {
                     let min_bits = bit_depth - 3;
                     let need = (1..pn.max(1))
-                        .map(|k| crate::bits::ceil_log2((pc[k] - pc[k - 1]) as u32))
+                        .map(|k| crate::bits::ceil_log2(u32::from(pc[k] - pc[k - 1])))
                         .max()
                         .unwrap_or(0);
                     let extra = need.saturating_sub(min_bits).min(3);
                     palette_bits = min_bits + self.sd.literal(2, extra);
                 }
                 while idx < n {
-                    let planned = (pc[idx.min(7)] as i32
-                        - pc[idx.saturating_sub(1).min(7)] as i32
+                    let planned = (i32::from(pc[idx.min(7)])
+                        - i32::from(pc[idx.saturating_sub(1).min(7)])
                         - 1)
                     .max(0) as u32;
                     let delta = self.sd.literal(palette_bits, planned) as i32 + 1;
-                    let v = (colors[idx - 1] as i32 + delta).min((1 << bit_depth) - 1);
+                    let v = (i32::from(colors[idx - 1]) + delta).min((1 << bit_depth) - 1);
                     colors[idx] = v as u16;
                     let range = (1i32 << bit_depth) - v - 1;
                     palette_bits = palette_bits.min(crate::bits::ceil_log2(range.max(0) as u32));
@@ -1433,7 +1460,7 @@ impl<'a, 'b> TileDecoder<'a, 'b> {
             }
         }
         if self.b.has_chroma && self.b.uv_mode == DC_PRED {
-            let ctx = (self.b.palette_size_y > 0) as usize;
+            let ctx = usize::from(self.b.palette_size_y > 0);
             let has_palette_uv = self.sd.symbol(&mut self.cdf.palette_uv_mode[ctx], 0) != 0;
             if has_palette_uv {
                 let n = self
@@ -1463,7 +1490,7 @@ impl<'a, 'b> TileDecoder<'a, 'b> {
                 }
                 while idx < n {
                     let delta = self.sd.read_literal(palette_bits) as i32;
-                    let v = (colors[idx - 1] as i32 + delta).min((1 << bit_depth) - 1);
+                    let v = (i32::from(colors[idx - 1]) + delta).min((1 << bit_depth) - 1);
                     colors[idx] = v as u16;
                     let range = (1i32 << bit_depth) - v;
                     palette_bits = palette_bits.min(crate::bits::ceil_log2(range.max(0) as u32));
@@ -1482,7 +1509,7 @@ impl<'a, 'b> TileDecoder<'a, 'b> {
                         if delta != 0 && self.sd.read_literal(1) != 0 {
                             delta = -delta;
                         }
-                        let mut val = v_colors[idx - 1] as i32 + delta;
+                        let mut val = i32::from(v_colors[idx - 1]) + delta;
                         if val < 0 {
                             val += max_val;
                         }
@@ -1504,10 +1531,10 @@ impl<'a, 'b> TileDecoder<'a, 'b> {
     fn get_palette_cache(&self, plane: usize) -> Vec<u16> {
         let (r, c) = (self.b.mi_row, self.b.mi_col);
         let cols = self.f.ms;
-        let above_n = if !(r * MI_SIZE).is_multiple_of(64) {
-            self.mi(r - 1, c).palette_size[plane] as usize
-        } else {
+        let above_n = if (r * MI_SIZE).is_multiple_of(64) {
             0
+        } else {
+            self.mi(r - 1, c).palette_size[plane] as usize
         };
         let left_n = if self.b.avail_l {
             self.mi(r, c - 1).palette_size[plane] as usize
@@ -1572,7 +1599,7 @@ impl<'a, 'b> TileDecoder<'a, 'b> {
             if self.sd.encoding() {
                 self.enc_palette_map(onscreen_width, onscreen_height);
             }
-            let p0 = self.planned_palette_y(0, 0) as u32;
+            let p0 = u32::from(self.planned_palette_y(0, 0));
             let v = self.sd.ns(n as u32, p0) as u8;
             self.color_map_y[0][0] = v;
             self.read_color_map(
@@ -1720,7 +1747,7 @@ impl<'a, 'b> TileDecoder<'a, 'b> {
             let ctx = self.txfm_split_ctx(row, col, tx_sz);
             let planned = depth < self.plan.tx_depth as usize;
             self.sd
-                .symbol(&mut self.cdf.txfm_split[ctx], planned as usize)
+                .symbol(&mut self.cdf.txfm_split[ctx], usize::from(planned))
                 != 0
         };
         let w4 = TX_WIDTH[tx_sz] / MI_SIZE;
@@ -1779,13 +1806,13 @@ impl<'a, 'b> TileDecoder<'a, 'b> {
     }
 
     fn txfm_split_ctx(&self, row: usize, col: usize, tx_sz: usize) -> usize {
-        let above = (self.get_above_tx_width(row, col) < TX_WIDTH[tx_sz]) as usize;
-        let left = (self.get_left_tx_height(row, col) < TX_HEIGHT[tx_sz]) as usize;
+        let above = usize::from(self.get_above_tx_width(row, col) < TX_WIDTH[tx_sz]);
+        let left = usize::from(self.get_left_tx_height(row, col) < TX_HEIGHT[tx_sz]);
         let ms = self.b.mi_size;
         let size = 64.min(block_width(ms).max(block_height(ms)));
         let max_tx_sz = find_tx_size(size, size);
         let tx_sz_sqr_up = TX_SIZE_SQR_UP[tx_sz];
-        (tx_sz_sqr_up != max_tx_sz) as usize * 3 + (TX_SIZES - 1 - max_tx_sz) * 6 + above + left
+        usize::from(tx_sz_sqr_up != max_tx_sz) * 3 + (TX_SIZES - 1 - max_tx_sz) * 6 + above + left
     }
 
     fn read_tx_size(&mut self, allow_select: bool) {
@@ -1815,7 +1842,7 @@ impl<'a, 'b> TileDecoder<'a, 'b> {
             } else {
                 0
             };
-            let ctx = (above_w >= max_tx_w) as usize + (left_h >= max_tx_h) as usize;
+            let ctx = usize::from(above_w >= max_tx_w) + usize::from(left_h >= max_tx_h);
             let p = self.plan.tx_depth as usize;
             let tx_depth = match max_tx_depth {
                 4 => self.sd.symbol(&mut self.cdf.tx_64x64[ctx], p),
@@ -1844,10 +1871,10 @@ impl<'a, 'b> TileDecoder<'a, 'b> {
             None
         };
         let b = &mut self.b;
-        b.left_ref_frame[0] = left.map_or(INTRA_FRAME, |m| m.ref_frame[0] as i32);
-        b.above_ref_frame[0] = above.map_or(INTRA_FRAME, |m| m.ref_frame[0] as i32);
-        b.left_ref_frame[1] = left.map_or(NONE, |m| m.ref_frame[1] as i32);
-        b.above_ref_frame[1] = above.map_or(NONE, |m| m.ref_frame[1] as i32);
+        b.left_ref_frame[0] = left.map_or(INTRA_FRAME, |m| i32::from(m.ref_frame[0]));
+        b.above_ref_frame[0] = above.map_or(INTRA_FRAME, |m| i32::from(m.ref_frame[0]));
+        b.left_ref_frame[1] = left.map_or(NONE, |m| i32::from(m.ref_frame[1]));
+        b.above_ref_frame[1] = above.map_or(NONE, |m| i32::from(m.ref_frame[1]));
         b.left_intra = b.left_ref_frame[0] <= INTRA_FRAME;
         b.above_intra = b.above_ref_frame[0] <= INTRA_FRAME;
         b.left_single = b.left_ref_frame[1] <= INTRA_FRAME;
@@ -1952,20 +1979,20 @@ impl<'a, 'b> TileDecoder<'a, 'b> {
                 if b.left_intra && b.above_intra {
                     3
                 } else {
-                    (b.left_intra || b.above_intra) as usize
+                    usize::from(b.left_intra || b.above_intra)
                 }
             } else if b.avail_u || b.avail_l {
-                2 * (if b.avail_u {
+                2 * usize::from(if b.avail_u {
                     b.above_intra
                 } else {
                     b.left_intra
-                }) as usize
+                })
             } else {
                 0
             };
             self.b.is_inter = self
                 .sd
-                .symbol(&mut self.cdf.is_inter[ctx], self.plan.is_inter as usize)
+                .symbol(&mut self.cdf.is_inter[ctx], usize::from(self.plan.is_inter))
                 != 0;
         }
     }
@@ -2018,21 +2045,21 @@ impl<'a, 'b> TileDecoder<'a, 'b> {
             let py = self.plan.y_mode;
             let new_mv = self.sd.symbol(
                 &mut self.cdf.new_mv[self.b.new_mv_context],
-                (py != NEWMV) as usize,
+                usize::from(py != NEWMV),
             );
             if new_mv == 0 {
                 self.b.y_mode = NEWMV;
             } else {
                 let zero_mv = self.sd.symbol(
                     &mut self.cdf.zero_mv[self.b.zero_mv_context],
-                    (py != GLOBALMV) as usize,
+                    usize::from(py != GLOBALMV),
                 );
                 if zero_mv == 0 {
                     self.b.y_mode = GLOBALMV;
                 } else {
                     let ref_mv = self.sd.symbol(
                         &mut self.cdf.ref_mv[self.b.ref_mv_context],
-                        (py == NEARMV) as usize,
+                        usize::from(py == NEARMV),
                     );
                     self.b.y_mode = if ref_mv == 0 { NEARESTMV } else { NEARMV };
                 }
@@ -2046,7 +2073,7 @@ impl<'a, 'b> TileDecoder<'a, 'b> {
                     let ctx = self.b.drl_ctx_stack[idx];
                     let drl_mode = self.sd.symbol(
                         &mut self.cdf.drl_mode[ctx],
-                        (idx != self.plan.ref_mv_idx) as usize,
+                        usize::from(idx != self.plan.ref_mv_idx),
                     );
                     if drl_mode == 0 {
                         self.b.ref_mv_idx = idx;
@@ -2062,7 +2089,7 @@ impl<'a, 'b> TileDecoder<'a, 'b> {
                     let ctx = self.b.drl_ctx_stack[idx];
                     let drl_mode = self.sd.symbol(
                         &mut self.cdf.drl_mode[ctx],
-                        (idx != self.plan.ref_mv_idx) as usize,
+                        usize::from(idx != self.plan.ref_mv_idx),
                     );
                     if drl_mode == 0 {
                         self.b.ref_mv_idx = idx;
@@ -2113,18 +2140,22 @@ impl<'a, 'b> TileDecoder<'a, 'b> {
 
     pub(crate) fn interp_filter_ctx(&self, dir: usize) -> usize {
         let b = &self.b;
-        let mut ctx = ((dir & 1) * 2 + (b.ref_frame[1] > INTRA_FRAME) as usize) * 4;
+        let mut ctx = ((dir & 1) * 2 + usize::from(b.ref_frame[1] > INTRA_FRAME)) * 4;
         let mut left_type = 3;
         let mut above_type = 3;
         if b.avail_l {
             let m = self.mi(b.mi_row, b.mi_col - 1);
-            if m.ref_frame[0] as i32 == b.ref_frame[0] || m.ref_frame[1] as i32 == b.ref_frame[0] {
+            if i32::from(m.ref_frame[0]) == b.ref_frame[0]
+                || i32::from(m.ref_frame[1]) == b.ref_frame[0]
+            {
                 left_type = m.interp_filter[dir] as usize;
             }
         }
         if b.avail_u {
             let m = self.mi(b.mi_row - 1, b.mi_col);
-            if m.ref_frame[0] as i32 == b.ref_frame[0] || m.ref_frame[1] as i32 == b.ref_frame[0] {
+            if i32::from(m.ref_frame[0]) == b.ref_frame[0]
+                || i32::from(m.ref_frame[1]) == b.ref_frame[0]
+            {
                 above_type = m.interp_filter[dir] as usize;
             }
         }
@@ -2144,12 +2175,12 @@ impl<'a, 'b> TileDecoder<'a, 'b> {
         let b = &self.b;
         let mut c = 0;
         if b.avail_u {
-            c += (b.above_ref_frame[0] == frame_type) as usize;
-            c += (b.above_ref_frame[1] == frame_type) as usize;
+            c += usize::from(b.above_ref_frame[0] == frame_type);
+            c += usize::from(b.above_ref_frame[1] == frame_type);
         }
         if b.avail_l {
-            c += (b.left_ref_frame[0] == frame_type) as usize;
-            c += (b.left_ref_frame[1] == frame_type) as usize;
+            c += usize::from(b.left_ref_frame[0] == frame_type);
+            c += usize::from(b.left_ref_frame[1] == frame_type);
         }
         c
     }
@@ -2157,12 +2188,10 @@ impl<'a, 'b> TileDecoder<'a, 'b> {
     fn ref_ctx(&self, a: &[i32], b: &[i32]) -> usize {
         let c0: usize = a.iter().map(|&f| self.count_refs(f)).sum();
         let c1: usize = b.iter().map(|&f| self.count_refs(f)).sum();
-        if c0 < c1 {
-            0
-        } else if c0 == c1 {
-            1
-        } else {
-            2
+        match c0.cmp(&c1) {
+            std::cmp::Ordering::Less => 0,
+            std::cmp::Ordering::Equal => 1,
+            std::cmp::Ordering::Greater => 2,
         }
     }
 
@@ -2187,7 +2216,7 @@ impl<'a, 'b> TileDecoder<'a, 'b> {
         let bh4 = NUM_4X4_BLOCKS_HIGH[ms];
         let comp_mode = if self.f.hdr.reference_select && bw4.min(bh4) >= 2 {
             let ctx = self.comp_mode_ctx();
-            let p = (self.plan.ref_frame2 > INTRA_FRAME) as usize;
+            let p = usize::from(self.plan.ref_frame2 > INTRA_FRAME);
             self.sd.symbol(&mut self.cdf.comp_mode[ctx], p)
         } else {
             0
@@ -2225,12 +2254,12 @@ impl<'a, 'b> TileDecoder<'a, 'b> {
                     let ctx1 = self.ref_ctx(&[LAST2_FRAME], &[LAST3_FRAME, GOLDEN_FRAME]);
                     let p1 = self.sd.symbol(
                         &mut self.cdf.uni_comp_ref[ctx1][1],
-                        (r2 != LAST2_FRAME) as usize,
+                        usize::from(r2 != LAST2_FRAME),
                     );
                     if p1 != 0 {
                         let p2 = self.sd.symbol(
                             &mut self.cdf.uni_comp_ref[ctx_comp_ref_p2][2],
-                            (r2 == GOLDEN_FRAME) as usize,
+                            usize::from(r2 == GOLDEN_FRAME),
                         );
                         self.b.ref_frame = if p2 != 0 {
                             [LAST_FRAME, GOLDEN_FRAME]
@@ -2244,29 +2273,29 @@ impl<'a, 'b> TileDecoder<'a, 'b> {
             } else {
                 let comp_ref = self.sd.symbol(
                     &mut self.cdf.comp_ref[ctx_comp_ref][0],
-                    (r1 >= LAST3_FRAME) as usize,
+                    usize::from(r1 >= LAST3_FRAME),
                 );
                 if comp_ref == 0 {
                     let p1 = self.sd.symbol(
                         &mut self.cdf.comp_ref[ctx_comp_ref_p1][1],
-                        (r1 == LAST2_FRAME) as usize,
+                        usize::from(r1 == LAST2_FRAME),
                     );
                     self.b.ref_frame[0] = if p1 != 0 { LAST2_FRAME } else { LAST_FRAME };
                 } else {
                     let p2 = self.sd.symbol(
                         &mut self.cdf.comp_ref[ctx_comp_ref_p2][2],
-                        (r1 == GOLDEN_FRAME) as usize,
+                        usize::from(r1 == GOLDEN_FRAME),
                     );
                     self.b.ref_frame[0] = if p2 != 0 { GOLDEN_FRAME } else { LAST3_FRAME };
                 }
                 let bwd = self.sd.symbol(
                     &mut self.cdf.comp_bwd_ref[ctx_comp_bwdref][0],
-                    (r2 == ALTREF_FRAME) as usize,
+                    usize::from(r2 == ALTREF_FRAME),
                 );
                 if bwd == 0 {
                     let p1 = self.sd.symbol(
                         &mut self.cdf.comp_bwd_ref[ctx_comp_bwdref_p1][1],
-                        (r2 == ALTREF2_FRAME) as usize,
+                        usize::from(r2 == ALTREF2_FRAME),
                     );
                     self.b.ref_frame[1] = if p1 != 0 { ALTREF2_FRAME } else { BWDREF_FRAME };
                 } else {
@@ -2277,17 +2306,17 @@ impl<'a, 'b> TileDecoder<'a, 'b> {
             let prf = self.plan.ref_frame;
             let p1 = self.sd.symbol(
                 &mut self.cdf.single_ref[ctx_single_p1][0],
-                (prf >= BWDREF_FRAME) as usize,
+                usize::from(prf >= BWDREF_FRAME),
             );
             if p1 != 0 {
                 let p2 = self.sd.symbol(
                     &mut self.cdf.single_ref[ctx_comp_bwdref][1],
-                    (prf == ALTREF_FRAME) as usize,
+                    usize::from(prf == ALTREF_FRAME),
                 );
                 if p2 == 0 {
                     let p6 = self.sd.symbol(
                         &mut self.cdf.single_ref[ctx_comp_bwdref_p1][5],
-                        (prf == ALTREF2_FRAME) as usize,
+                        usize::from(prf == ALTREF2_FRAME),
                     );
                     self.b.ref_frame[0] = if p6 != 0 { ALTREF2_FRAME } else { BWDREF_FRAME };
                 } else {
@@ -2296,18 +2325,18 @@ impl<'a, 'b> TileDecoder<'a, 'b> {
             } else {
                 let p3 = self.sd.symbol(
                     &mut self.cdf.single_ref[ctx_comp_ref][2],
-                    (prf >= LAST3_FRAME) as usize,
+                    usize::from(prf >= LAST3_FRAME),
                 );
                 if p3 != 0 {
                     let p5 = self.sd.symbol(
                         &mut self.cdf.single_ref[ctx_comp_ref_p2][4],
-                        (prf == GOLDEN_FRAME) as usize,
+                        usize::from(prf == GOLDEN_FRAME),
                     );
                     self.b.ref_frame[0] = if p5 != 0 { GOLDEN_FRAME } else { LAST3_FRAME };
                 } else {
                     let p4 = self.sd.symbol(
                         &mut self.cdf.single_ref[ctx_comp_ref_p1][3],
-                        (prf == LAST2_FRAME) as usize,
+                        usize::from(prf == LAST2_FRAME),
                     );
                     self.b.ref_frame[0] = if p4 != 0 { LAST2_FRAME } else { LAST_FRAME };
                 }
@@ -2321,23 +2350,23 @@ impl<'a, 'b> TileDecoder<'a, 'b> {
         let cb = |f: i32| (BWDREF_FRAME..=ALTREF_FRAME).contains(&f);
         if b.avail_u && b.avail_l {
             if b.above_single && b.left_single {
-                (cb(b.above_ref_frame[0]) ^ cb(b.left_ref_frame[0])) as usize
+                usize::from(cb(b.above_ref_frame[0]) ^ cb(b.left_ref_frame[0]))
             } else if b.above_single {
-                2 + (cb(b.above_ref_frame[0]) || b.above_intra) as usize
+                2 + usize::from(cb(b.above_ref_frame[0]) || b.above_intra)
             } else if b.left_single {
-                2 + (cb(b.left_ref_frame[0]) || b.left_intra) as usize
+                2 + usize::from(cb(b.left_ref_frame[0]) || b.left_intra)
             } else {
                 4
             }
         } else if b.avail_u {
             if b.above_single {
-                cb(b.above_ref_frame[0]) as usize
+                usize::from(cb(b.above_ref_frame[0]))
             } else {
                 3
             }
         } else if b.avail_l {
             if b.left_single {
-                cb(b.left_ref_frame[0]) as usize
+                usize::from(cb(b.left_ref_frame[0]))
             } else {
                 3
             }
@@ -2358,32 +2387,32 @@ impl<'a, 'b> TileDecoder<'a, 'b> {
         let above_uni_comp = above_comp_inter && samedir(above0, above1);
         let left_uni_comp = left_comp_inter && samedir(left0, left1);
         if b.avail_u && !b.above_intra && b.avail_l && !b.left_intra {
-            let sd = samedir(above0, left0) as usize;
+            let sd = usize::from(samedir(above0, left0));
             if !above_comp_inter && !left_comp_inter {
                 1 + 2 * sd
             } else if !above_comp_inter {
-                if !left_uni_comp { 1 } else { 3 + sd }
+                if left_uni_comp { 3 + sd } else { 1 }
             } else if !left_comp_inter {
-                if !above_uni_comp { 1 } else { 3 + sd }
+                if above_uni_comp { 3 + sd } else { 1 }
             } else if !above_uni_comp && !left_uni_comp {
                 0
             } else if !above_uni_comp || !left_uni_comp {
                 2
             } else {
-                3 + ((above0 == BWDREF_FRAME) == (left0 == BWDREF_FRAME)) as usize
+                3 + usize::from((above0 == BWDREF_FRAME) == (left0 == BWDREF_FRAME))
             }
         } else if b.avail_u && b.avail_l {
             if above_comp_inter {
-                1 + 2 * above_uni_comp as usize
+                1 + 2 * usize::from(above_uni_comp)
             } else if left_comp_inter {
-                1 + 2 * left_uni_comp as usize
+                1 + 2 * usize::from(left_uni_comp)
             } else {
                 2
             }
         } else if above_comp_inter {
-            4 * above_uni_comp as usize
+            4 * usize::from(above_uni_comp)
         } else if left_comp_inter {
-            4 * left_uni_comp as usize
+            4 * usize::from(left_uni_comp)
         } else {
             2
         }
@@ -2391,7 +2420,7 @@ impl<'a, 'b> TileDecoder<'a, 'b> {
 
     /// `assign_mv( isCompound )`.
     pub(crate) fn assign_mv(&mut self, is_compound: bool) {
-        for i in 0..1 + is_compound as usize {
+        for i in 0..=usize::from(is_compound) {
             let comp_mode = if self.b.use_intrabc {
                 NEWMV
             } else {
@@ -2420,7 +2449,7 @@ impl<'a, 'b> TileDecoder<'a, 'b> {
         }
     }
 
-    /// `PredMv[ 0 ]` of an intra block copy (assign_mv, 5.11.26): the
+    /// `PredMv[ 0 ]` of an intra block copy (`assign_mv`, 5.11.26): the
     /// first non-zero vector of the stack's first two, else a default one
     /// superblock up (or left, in the tile's first superblock row).
     pub(crate) fn intrabc_pred_mv(&self) -> Mv {
@@ -2455,7 +2484,7 @@ impl<'a, 'b> TileDecoder<'a, 'b> {
             self.plan.mv[r][0] - self.b.pred_mv[r][0],
             self.plan.mv[r][1] - self.b.pred_mv[r][1],
         ];
-        let pj = (((planned_diff[0] != 0) as usize) << 1) | (planned_diff[1] != 0) as usize;
+        let pj = (usize::from(planned_diff[0] != 0) << 1) | usize::from(planned_diff[1] != 0);
         let mv_joint = self.sd.symbol(&mut self.cdf.mv_joint[mv_ctx], pj) as u32;
         if mv_joint == MV_JOINT_HZVNZ || mv_joint == MV_JOINT_HNZVNZ {
             diff_mv[0] = self.read_mv_component(mv_ctx, 0, planned_diff[0]);
@@ -2489,7 +2518,7 @@ impl<'a, 'b> TileDecoder<'a, 'b> {
         );
         let mv_sign = self
             .sd
-            .symbol(&mut self.cdf.mv_sign[ctx][comp], (planned < 0) as usize);
+            .symbol(&mut self.cdf.mv_sign[ctx][comp], usize::from(planned < 0));
         let mv_class =
             self.sd
                 .symbol(&mut self.cdf.mv_class[ctx][comp], p_class as usize) as i32;
@@ -2549,7 +2578,7 @@ impl<'a, 'b> TileDecoder<'a, 'b> {
             let p = self.plan;
             self.b.interintra = self
                 .sd
-                .symbol(&mut self.cdf.inter_intra[ctx], p.interintra as usize)
+                .symbol(&mut self.cdf.inter_intra[ctx], usize::from(p.interintra))
                 != 0;
             if self.b.interintra {
                 self.b.interintra_mode = self.sd.symbol(
@@ -2562,7 +2591,7 @@ impl<'a, 'b> TileDecoder<'a, 'b> {
                 self.b.use_filter_intra = false;
                 self.b.wedge_interintra = self.sd.symbol(
                     &mut self.cdf.wedge_inter_intra[ms],
-                    p.wedge_interintra as usize,
+                    usize::from(p.wedge_interintra),
                 ) != 0;
                 if self.b.wedge_interintra {
                     self.b.wedge_index = self
@@ -2604,7 +2633,7 @@ impl<'a, 'b> TileDecoder<'a, 'b> {
             || !self.f.hdr.allow_warped_motion
             || self.f.is_scaled(self.b.ref_frame[0])
         {
-            let planned = (self.plan.motion_mode as u32 == OBMC) as usize;
+            let planned = usize::from(u32::from(self.plan.motion_mode) == OBMC);
             let use_obmc = self.sd.symbol(&mut self.cdf.use_obmc[ms], planned);
             self.b.motion_mode = if use_obmc != 0 { OBMC } else { SIMPLE };
         } else {
@@ -2629,13 +2658,13 @@ impl<'a, 'b> TileDecoder<'a, 'b> {
                 let ctx = self.comp_group_idx_ctx();
                 self.b.comp_group_idx = self
                     .sd
-                    .symbol(&mut self.cdf.comp_group_idx[ctx], masked as usize)
+                    .symbol(&mut self.cdf.comp_group_idx[ctx], usize::from(masked))
                     as u32;
             }
             if self.b.comp_group_idx == 0 {
                 if self.f.seq.enable_jnt_comp {
                     let ctx = self.compound_idx_ctx();
-                    let planned = (p.compound != PLAN_DISTANCE) as usize;
+                    let planned = usize::from(p.compound != PLAN_DISTANCE);
                     self.b.compound_idx =
                         self.sd.symbol(&mut self.cdf.compound_idx[ctx], planned) as u32;
                     self.b.compound_type = if self.b.compound_idx != 0 {
@@ -2663,9 +2692,9 @@ impl<'a, 'b> TileDecoder<'a, 'b> {
                 self.b.wedge_index = self
                     .sd
                     .symbol(&mut self.cdf.wedge_index[ms], p.wedge_index as usize);
-                self.b.wedge_sign = self.sd.literal(1, p.wedge_sign as u32) as usize;
+                self.b.wedge_sign = self.sd.literal(1, u32::from(p.wedge_sign)) as usize;
             } else if self.b.compound_type == COMPOUND_DIFFWTD {
-                self.b.mask_type = self.sd.literal(1, p.mask_type as u32) as usize;
+                self.b.mask_type = self.sd.literal(1, u32::from(p.mask_type)) as usize;
             }
         } else if self.b.interintra {
             self.b.compound_type = if self.b.wedge_interintra {
@@ -2755,18 +2784,16 @@ fn neg_deinterleave(diff: i32, r: i32, max: i32) -> i32 {
         if diff <= 2 * r {
             if diff & 1 != 0 {
                 return r + ((diff + 1) >> 1);
-            } else {
-                return r - (diff >> 1);
             }
+            return r - (diff >> 1);
         }
         diff
     } else {
         if diff <= 2 * (max - r - 1) {
             if diff & 1 != 0 {
                 return r + ((diff + 1) >> 1);
-            } else {
-                return r - (diff >> 1);
             }
+            return r - (diff >> 1);
         }
         max - (diff + 1)
     }

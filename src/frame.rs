@@ -21,6 +21,7 @@ pub enum ChromaFormat {
 impl ChromaFormat {
     /// The bitstream's `(subsampling_x, subsampling_y)` (monochrome reports
     /// 4:2:0's, as the specification does).
+    #[must_use]
     pub fn shifts(self) -> (u32, u32) {
         match self {
             ChromaFormat::Mono | ChromaFormat::Yuv420 => (1, 1),
@@ -32,6 +33,7 @@ impl ChromaFormat {
     /// From the bitstream's `subsampling_x` and `subsampling_y` (4:4:0 is
     /// not an AV1 format and maps to 4:2:0's neighbour 4:2:2's opposite;
     /// AV1 cannot signal it).
+    #[must_use]
     pub fn from_shifts(ss_x: u32, ss_y: u32) -> Self {
         match (ss_x != 0, ss_y != 0) {
             (true, true) => ChromaFormat::Yuv420,
@@ -41,6 +43,7 @@ impl ChromaFormat {
     }
 
     /// Number of planes: 1 for monochrome, else 3.
+    #[must_use]
     pub fn num_planes(self) -> usize {
         if self == ChromaFormat::Mono { 1 } else { 3 }
     }
@@ -74,8 +77,8 @@ impl Default for ColorInfo {
     }
 }
 
-/// Content light level (`metadata_hdr_cll()`, 5.8.3): CTA-861.3's MaxCLL
-/// and MaxFALL, in candelas per square metre.
+/// Content light level (`metadata_hdr_cll()`, 5.8.3): CTA-861.3's `MaxCLL`
+/// and `MaxFALL`, in candelas per square metre.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct ContentLightLevel {
     /// `max_cll`: the maximum content light level.
@@ -113,6 +116,7 @@ pub struct HdrMetadata {
 
 impl HdrMetadata {
     /// Whether neither part is present.
+    #[must_use]
     pub fn is_empty(&self) -> bool {
         self.content_light.is_none() && self.mastering_display.is_none()
     }
@@ -165,6 +169,7 @@ pub struct Frame {
 
 impl Frame {
     /// A frame of the given geometry with every sample zero.
+    #[must_use]
     pub fn new(width: u32, height: u32, bit_depth: u32, chroma: ChromaFormat) -> Self {
         let (sx, sy) = chroma.shifts();
         let bps = if bit_depth > 8 { 2 } else { 1 };
@@ -199,6 +204,7 @@ impl Frame {
     }
 
     /// Bytes per sample, the same for every plane: 1 at 8 bits, else 2.
+    #[must_use]
     pub fn bytes_per_sample(&self) -> usize {
         if self.bit_depth > 8 { 2 } else { 1 }
     }
@@ -209,6 +215,7 @@ impl Frame {
     }
 
     /// The bytes of plane `i` (0 Y, 1 U, 2 V).
+    #[must_use]
     pub fn plane(&self, i: usize) -> &[u8] {
         let p = self.planes[i];
         &self.data[p.offset..p.offset + self.plane_len(i)]
@@ -222,6 +229,7 @@ impl Frame {
     }
 
     /// The sample at column `x`, row `y` of plane `i`.
+    #[must_use]
     pub fn sample(&self, i: usize, x: u32, y: u32) -> u16 {
         let p = self.planes[i];
         let idx = y as usize * p.width as usize + x as usize;
@@ -229,7 +237,7 @@ impl Frame {
             let o = p.offset + 2 * idx;
             u16::from_le_bytes([self.data[o], self.data[o + 1]])
         } else {
-            self.data[p.offset + idx] as u16
+            u16::from(self.data[p.offset + idx])
         }
     }
 
@@ -246,11 +254,13 @@ impl Frame {
     }
 
     /// The planes concatenated: Y then U then V.
+    #[must_use]
     pub fn packed(&self) -> &[u8] {
         &self.data
     }
 
     /// The packed planes, taking the buffer.
+    #[must_use]
     pub fn into_packed(self) -> Vec<u8> {
         self.data
     }

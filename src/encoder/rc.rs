@@ -196,7 +196,7 @@ impl RateControl {
             target: target_bits_per_frame.max(1) as f64,
             bit_depth,
             horizon: (keyframe_interval as usize).clamp(8, 48),
-            pixels: width as f64 * height as f64,
+            pixels: f64::from(width) * f64::from(height),
             spent: 0.0,
             frames: 0,
             k: std::array::from_fn(|m| match m {
@@ -215,7 +215,8 @@ impl RateControl {
 
     fn qstep(&self, qidx: u32) -> f64 {
         let bdi = ((self.bit_depth - 8) >> 1) as usize;
-        AC_QLOOKUP[bdi][qidx.clamp(0, 255) as usize] as f64 / (1 << (self.bit_depth - 8)) as f64
+        f64::from(AC_QLOOKUP[bdi][qidx.clamp(0, 255) as usize])
+            / f64::from(1 << (self.bit_depth - 8))
     }
 
     /// `pixels / qstep^E` at `qidx`.
@@ -274,10 +275,10 @@ impl RateControl {
         for i in 0..hh {
             let (r0, r1) = (&y[2 * i * stride..], &y[(2 * i + 1) * stride..]);
             for j in 0..hw {
-                let s = r0[2 * j] as u32
-                    + r0[2 * j + 1] as u32
-                    + r1[2 * j] as u32
-                    + r1[2 * j + 1] as u32;
+                let s = u32::from(r0[2 * j])
+                    + u32::from(r0[2 * j + 1])
+                    + u32::from(r1[2 * j])
+                    + u32::from(r1[2 * j + 1]);
                 half[i * hw + j] = ((s + 2) >> (2 + shift)) as u16;
             }
         }
@@ -289,7 +290,7 @@ impl RateControl {
                 let mut sum = 0u32;
                 for i in 0..8 {
                     for j in 0..8 {
-                        sum += half[(by + i) * hw + bx + j] as u32;
+                        sum += u32::from(half[(by + i) * hw + bx + j]);
                     }
                 }
                 let mean = ((sum + 32) >> 6) as i32;
@@ -298,19 +299,19 @@ impl RateControl {
                 for i in 0..8 {
                     for j in 0..8 {
                         let o = (by + i) * hw + bx + j;
-                        let v = half[o] as i32;
+                        let v = i32::from(half[o]);
                         intra += (v - mean).unsigned_abs();
                         if let Some(p) = prev {
-                            inter += (v - p[o] as i32).unsigned_abs();
+                            inter += (v - i32::from(p[o])).unsigned_abs();
                         }
                     }
                 }
-                intra_t += intra as f64;
-                inter_t += if prev.is_some() {
+                intra_t += f64::from(intra);
+                inter_t += f64::from(if prev.is_some() {
                     intra.min(inter)
                 } else {
                     intra
-                } as f64;
+                });
                 n += 64;
             }
         }
@@ -362,7 +363,7 @@ impl RateControl {
             // (faster while earlier frames have left bits unspent).
             (Class::Inter, Some(l)) => {
                 let fall =
-                    MAX_FALL + (owed.max(0.0) / self.target).min(3.0 * MAX_FALL as f64) as u32;
+                    MAX_FALL + (owed.max(0.0) / self.target).min(3.0 * f64::from(MAX_FALL)) as u32;
                 l.saturating_sub(fall).max(1)
             }
             // The first inter frame after a key frame does not refine it.
@@ -427,7 +428,8 @@ impl RateControl {
                 .sum::<f64>()
         };
         let floor = self.last_inter_q.zip(falls).map_or(1, |(l, n)| {
-            let fall = MAX_FALL + (owed.max(0.0) / self.target).min(3.0 * MAX_FALL as f64) as u32;
+            let fall =
+                MAX_FALL + (owed.max(0.0) / self.target).min(3.0 * f64::from(MAX_FALL)) as u32;
             l.saturating_sub(n * fall).max(1)
         });
         if let Some(q) = keep
@@ -694,7 +696,7 @@ impl RateControl {
         }
         self.refit(p, bits, false);
         self.spent += bits as f64;
-        self.frames += shown as u64;
+        self.frames += u64::from(shown);
         if p.class != Class::Key && shown {
             self.inter_complexity = Some(p.c.inter);
         }
@@ -724,7 +726,7 @@ impl RateControl {
             // Coarser: the new content's share of the frame takes it.
             Some(r) if p.class == Class::Inter => {
                 let m = (2.0 * p.c.inter / p.c.intra.max(1e-3)).min(1.0);
-                (r as f64 + m * (p.qidx - r) as f64).round() as u32
+                (f64::from(r) + m * f64::from(p.qidx - r)).round() as u32
             }
             _ => p.qidx,
         });

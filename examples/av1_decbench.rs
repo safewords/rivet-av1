@@ -2,7 +2,9 @@
 //! MP4) `runs` times and reports megapixels a second (shown frames times
 //! their size, over the wall time of the decode calls alone).
 //!
+//! ```text
 //! cargo run --release --example av1_decbench -- input.{ivf,mp4} [runs] [threads] [frames in flight]
+//! ```
 
 #[path = "common/mp4.rs"]
 mod mp4;
@@ -37,7 +39,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         frames = 0;
         let mut count = |shown: Vec<av1::Frame>| {
             for f in shown {
-                pixels += f.width as u64 * f.height as u64;
+                pixels += u64::from(f.width) * u64::from(f.height);
                 frames += 1;
             }
         };

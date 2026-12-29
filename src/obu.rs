@@ -2,11 +2,18 @@
 //! the sequence header OBU (5.5, 6.4).
 
 use crate::bits::{BitReader, BitWriter};
-use crate::consts::*;
+use crate::consts::{
+    CP_BT_709, CP_UNSPECIFIED, CSP_UNKNOWN, MC_IDENTITY, MC_UNSPECIFIED, SELECT_INTEGER_MV,
+    SELECT_SCREEN_CONTENT_TOOLS, TC_SRGB, TC_UNSPECIFIED,
+};
 use crate::{Error, Result};
 
 /// One OBU: its header fields and payload.
 #[derive(Debug, Clone, Copy)]
+#[allow(
+    clippy::struct_field_names,
+    reason = "`obu_type` is the specification's name"
+)]
 pub(crate) struct Obu<'a> {
     pub(crate) obu_type: u32,
     pub(crate) temporal_id: u32,
@@ -82,6 +89,10 @@ pub(crate) fn write_obu(out: &mut Vec<u8>, obu_type: u32, payload: &[u8]) {
 
 /// `color_config()` (5.5.2).
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "the specification's flags, each by its own name"
+)]
 pub(crate) struct ColorConfig {
     pub(crate) bit_depth: u32,
     pub(crate) mono_chrome: bool,
@@ -99,6 +110,10 @@ pub(crate) struct ColorConfig {
 
 /// `sequence_header_obu()` (5.5.1), the fields the decoding process uses.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "the specification's flags, each by its own name"
+)]
 pub(crate) struct SequenceHeader {
     pub(crate) seq_profile: u32,
     pub(crate) still_picture: bool,
@@ -183,7 +198,7 @@ impl SequenceHeader {
                 time_scale = r.f(32)?;
                 equal_picture_interval = r.flag()?;
                 if equal_picture_interval {
-                    num_ticks_per_picture = r.uvlc()? as u64 + 1;
+                    num_ticks_per_picture = u64::from(r.uvlc()?) + 1;
                 }
                 decoder_model_info_present = r.flag()?;
                 if decoder_model_info_present {
@@ -503,12 +518,12 @@ pub(crate) const METADATA_TYPE_HDR_CLL: u64 = 1;
 pub(crate) const METADATA_TYPE_HDR_MDCV: u64 = 2;
 
 /// The payload of a `METADATA_TYPE_HDR_CLL` metadata OBU (5.8.1, 5.8.3).
-pub(crate) fn write_hdr_cll(c: &crate::frame::ContentLightLevel) -> Vec<u8> {
+pub(crate) fn write_hdr_cll(c: crate::frame::ContentLightLevel) -> Vec<u8> {
     let mut out = Vec::new();
     crate::bits::write_leb128(&mut out, METADATA_TYPE_HDR_CLL);
     let mut w = BitWriter::new();
-    w.f(16, c.max_cll as u32);
-    w.f(16, c.max_fall as u32);
+    w.f(16, u32::from(c.max_cll));
+    w.f(16, u32::from(c.max_fall));
     w.trailing_bits();
     out.extend_from_slice(&w.finish());
     out
@@ -520,11 +535,11 @@ pub(crate) fn write_hdr_mdcv(m: &crate::frame::MasteringDisplay) -> Vec<u8> {
     crate::bits::write_leb128(&mut out, METADATA_TYPE_HDR_MDCV);
     let mut w = BitWriter::new();
     for p in &m.primaries {
-        w.f(16, p[0] as u32);
-        w.f(16, p[1] as u32);
+        w.f(16, u32::from(p[0]));
+        w.f(16, u32::from(p[1]));
     }
-    w.f(16, m.white_point[0] as u32);
-    w.f(16, m.white_point[1] as u32);
+    w.f(16, u32::from(m.white_point[0]));
+    w.f(16, u32::from(m.white_point[1]));
     w.f(32, m.luminance_max);
     w.f(32, m.luminance_min);
     w.trailing_bits();
@@ -550,7 +565,7 @@ pub(crate) fn parse_metadata(payload: &[u8]) -> Option<Metadata> {
         })),
         METADATA_TYPE_HDR_MDCV => {
             let mut m = crate::frame::MasteringDisplay::default();
-            for p in m.primaries.iter_mut() {
+            for p in &mut m.primaries {
                 p[0] = r.f(16).ok()? as u16;
                 p[1] = r.f(16).ok()? as u16;
             }

@@ -257,7 +257,7 @@ impl<T> std::fmt::Debug for Shared<T> {
             .field("len", &self.len())
             .field("read_to", &self.read_to)
             .field("write", &self.write_range())
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 
@@ -276,7 +276,7 @@ impl<T> Shared<T> {
         // onto its elements is left; `ptr`, `len` and `cap` are those of
         // the `Vec` it was made from (as in `Store::drop`, which is not
         // run). The lock is moved out once, and dropped.
-        drop(unsafe { std::ptr::read(&store.loans) });
+        drop(unsafe { std::ptr::read(&raw const store.loans) });
         Some(unsafe { Vec::from_raw_parts(store.ptr.as_ptr(), store.len, store.cap) })
     }
 
@@ -327,7 +327,7 @@ impl<T> Shared<T> {
     #[inline]
     #[track_caller]
     pub(crate) fn as_slice(&self) -> &[T] {
-        assert!(self.read_to == self.len());
+        assert_eq!(self.read_to, self.len());
         // SAFETY: the window reads every element of the store, `len` of
         // them at `ptr`, and no other window writes them (the invariant).
         unsafe { std::slice::from_raw_parts(self.ptr.as_ptr(), self.read_to) }
@@ -649,7 +649,10 @@ mod tests {
                         let d = done.load(std::sync::atomic::Ordering::Acquire);
                         if d > next {
                             let r = lender.window(d * W, 0..0);
-                            sum += r[next * W..d * W].iter().map(|&v| v as u64).sum::<u64>();
+                            sum += r[next * W..d * W]
+                                .iter()
+                                .map(|&v| u64::from(v))
+                                .sum::<u64>();
                             next = d;
                         } else {
                             std::thread::yield_now();

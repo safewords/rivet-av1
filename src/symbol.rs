@@ -82,7 +82,7 @@ impl<'a> SymbolDecoder<'a> {
     /// 15 and every renormalisation's `bits`, counted past the end of the
     /// data too. `SymbolMaxBits` is `8 * sz` less this.
     fn consumed(&self) -> i64 {
-        8 * self.pos as i64 - self.cnt as i64
+        8 * self.pos as i64 - i64::from(self.cnt)
     }
 
     /// Fills the window with whole bytes: called with `cnt < 0`, leaves it
@@ -112,7 +112,7 @@ impl<'a> SymbolDecoder<'a> {
     fn refill_bytes(data: &[u8], mut pos: usize, mut dif: u64, mut cnt: i32) -> (usize, u64, i32) {
         while cnt <= 40 {
             let b = data.get(pos).copied().unwrap_or(0);
-            dif |= ((b ^ 0xFF) as u64) << (40 - cnt);
+            dif |= u64::from(b ^ 0xFF) << (40 - cnt);
             pos += 1;
             cnt += 8;
         }
@@ -163,19 +163,19 @@ impl<'a> SymbolDecoder<'a> {
         let r = self.range >> 8;
         // `cur` for symbol `i` of the `n`.
         let threshold = |entry: u16, i: usize| {
-            let f = (1u32 << 15) - entry as u32;
+            let f = (1u32 << 15) - u32::from(entry);
             ((r * (f >> EC_PROB_SHIFT)) >> (7 - EC_PROB_SHIFT)) + EC_MIN_PROB * (n - i - 1) as u32
         };
         // The rate of 8.2.6: `( cnt > 15 ) + ( cnt > 31 )` is `cnt >> 4`
         // up to 2.
         let count = cdf[n];
-        let rate = 3 + (count >> 4).min(2) as u32 + floor_log2(n as u32).min(2);
+        let rate = 3 + u32::from((count >> 4).min(2)) + floor_log2(n as u32).min(2);
         // An entry after the symbol: towards 0 if the symbol is above it.
         let adapted = |entry: u16, symbol_above: bool| {
             select(
                 symbol_above,
                 entry - (entry >> rate),
-                entry + (((1u32 << 15) - entry as u32) >> rate) as u16,
+                entry + (((1u32 << 15) - u32::from(entry)) >> rate) as u16,
             )
         };
         let (prev, cur, symbol, entries): (u32, u32, usize, [u16; 3]);
@@ -186,7 +186,7 @@ impl<'a> SymbolDecoder<'a> {
                 let a0 = value < t0;
                 prev = select(a0, t0, self.range);
                 cur = select(a0, 0, t0);
-                symbol = a0 as usize;
+                symbol = usize::from(a0);
                 entries = [adapted(e0, a0), 0, 0];
             }
             3 => {
@@ -195,7 +195,7 @@ impl<'a> SymbolDecoder<'a> {
                 let (a0, a1) = (value < t0, value < t1);
                 prev = select(a0, select(a1, t1, t0), self.range);
                 cur = select(a0, select(a1, 0, t1), t0);
-                symbol = a0 as usize + a1 as usize;
+                symbol = usize::from(a0) + usize::from(a1);
                 entries = [adapted(e0, a0), adapted(e1, a1), 0];
             }
             _ => {
@@ -204,16 +204,16 @@ impl<'a> SymbolDecoder<'a> {
                 let (a0, a1, a2) = (value < t0, value < t1, value < t2);
                 prev = select(a1, select(a2, t2, t1), select(a0, t0, self.range));
                 cur = select(a1, select(a2, 0, t2), select(a0, t1, t0));
-                symbol = a0 as usize + a1 as usize + a2 as usize;
+                symbol = usize::from(a0) + usize::from(a1) + usize::from(a2);
                 entries = [adapted(e0, a0), adapted(e1, a1), adapted(e2, a2)];
             }
         }
         self.range = prev - cur;
-        self.dif -= (cur as u64) << 48;
+        self.dif -= u64::from(cur) << 48;
         self.renormalize();
         if !self.disable_update {
             cdf[..n - 1].copy_from_slice(&entries[..n - 1]);
-            cdf[n] = count + (count < 32) as u16;
+            cdf[n] = count + u16::from(count < 32);
         }
         symbol
     }
@@ -228,7 +228,7 @@ impl<'a> SymbolDecoder<'a> {
         let mut prev;
         loop {
             prev = cur;
-            let f = (1u32 << 15) - cdf[symbol] as u32;
+            let f = (1u32 << 15) - u32::from(cdf[symbol]);
             cur = (r * (f >> EC_PROB_SHIFT)) >> (7 - EC_PROB_SHIFT);
             cur += EC_MIN_PROB * (n - symbol - 1) as u32;
             if value >= cur {
@@ -237,7 +237,7 @@ impl<'a> SymbolDecoder<'a> {
             symbol += 1;
         }
         self.range = prev - cur;
-        self.dif -= (cur as u64) << 48;
+        self.dif -= u64::from(cur) << 48;
         self.renormalize();
         if !self.disable_update {
             update_cdf(cdf, symbol);
@@ -269,7 +269,7 @@ impl<'a> SymbolDecoder<'a> {
         let cur = ((self.range >> 8) << 7) + EC_MIN_PROB;
         let bit = if (self.dif >> 48) as u32 >= cur {
             self.range -= cur;
-            self.dif -= (cur as u64) << 48;
+            self.dif -= u64::from(cur) << 48;
             0
         } else {
             self.range = cur;
@@ -379,12 +379,11 @@ impl<'a> ReferenceSymbolDecoder<'a> {
         let off = (self.pos & 7) as u32;
         // The 24 bits from the start of the current byte hold them all
         // (7 + 15 bits at most).
-        let window = match self.data.get(byte..byte + 3) {
-            Some(b) => (b[0] as u32) << 16 | (b[1] as u32) << 8 | b[2] as u32,
-            None => {
-                let at = |i: usize| self.data.get(byte + i).copied().unwrap_or(0) as u32;
-                at(0) << 16 | at(1) << 8 | at(2)
-            }
+        let window = if let Some(b) = self.data.get(byte..byte + 3) {
+            u32::from(b[0]) << 16 | u32::from(b[1]) << 8 | u32::from(b[2])
+        } else {
+            let at = |i: usize| u32::from(self.data.get(byte + i).copied().unwrap_or(0));
+            at(0) << 16 | at(1) << 8 | at(2)
         };
         self.pos += n as usize;
         (window >> (24 - off - n)) & ((1 << n) - 1)
@@ -399,7 +398,7 @@ impl<'a> ReferenceSymbolDecoder<'a> {
         let mut prev;
         loop {
             prev = cur;
-            let f = (1u32 << 15) - cdf[symbol] as u32;
+            let f = (1u32 << 15) - u32::from(cdf[symbol]);
             cur = ((self.range >> 8) * (f >> EC_PROB_SHIFT)) >> (7 - EC_PROB_SHIFT);
             cur += EC_MIN_PROB * (n - symbol - 1) as u32;
             if self.value >= cur {
@@ -423,11 +422,11 @@ impl<'a> ReferenceSymbolDecoder<'a> {
             return;
         }
         self.range <<= bits;
-        let num_bits = (bits as i64).min(self.max_bits.max(0)) as u32;
+        let num_bits = i64::from(bits).min(self.max_bits.max(0)) as u32;
         let new_data = self.read_bits(num_bits);
         let padded = new_data << (bits - num_bits);
         self.value = padded ^ (((self.value + 1) << bits) - 1);
-        self.max_bits -= bits as i64;
+        self.max_bits -= i64::from(bits);
     }
 
     /// `read_bool()`: `read_symbol` on a CDF of two equiprobable symbols,
@@ -462,14 +461,14 @@ impl<'a> ReferenceSymbolDecoder<'a> {
 pub(crate) fn update_cdf(cdf: &mut [u16], symbol: usize) {
     let n = cdf.len() - 1;
     let cnt = cdf[n];
-    let rate = 3 + (cnt > 15) as u32 + (cnt > 31) as u32 + floor_log2(n as u32).min(2);
+    let rate = 3 + u32::from(cnt > 15) + u32::from(cnt > 31) + floor_log2(n as u32).min(2);
     // Below the symbol the target is 0, from it on 1 << 15.
     let (below, from) = cdf[..n - 1].split_at_mut(symbol.min(n - 1));
     for c in below {
         *c -= *c >> rate;
     }
     for c in from {
-        *c += (((1u32 << 15) - *c as u32) >> rate) as u16;
+        *c += (((1u32 << 15) - u32::from(*c)) >> rate) as u16;
     }
     if cnt < 32 {
         cdf[n] += 1;
@@ -509,6 +508,10 @@ pub(crate) struct SymbolEncoder {
 
 /// `-log2(p / 32768)` in 1/256 bit, for `p` in steps of 8.
 #[cfg(feature = "encoder")]
+#[allow(
+    clippy::large_stack_arrays,
+    reason = "16 KiB, once, on the way to the static"
+)]
 fn cost_table() -> &'static [u32; 4097] {
     static T: std::sync::OnceLock<[u32; 4097]> = std::sync::OnceLock::new();
     T.get_or_init(|| {
@@ -525,9 +528,9 @@ fn cost_table() -> &'static [u32; 4097] {
 #[cfg(feature = "encoder")]
 #[inline]
 pub(crate) fn symbol_cost(cdf: &[u16], symbol: usize) -> u32 {
-    let hi = cdf[symbol] as u32;
+    let hi = u32::from(cdf[symbol]);
     let lo = if symbol > 0 {
-        cdf[symbol - 1] as u32
+        u32::from(cdf[symbol - 1])
     } else {
         0
     };
@@ -578,13 +581,13 @@ impl CostCounter {
 impl SymbolSink for CostCounter {
     #[inline(always)]
     fn symbol(&mut self, cdf: &mut [u16], symbol: usize) {
-        let hi = cdf[symbol] as u32;
+        let hi = u32::from(cdf[symbol]);
         let lo = if symbol > 0 {
-            cdf[symbol - 1] as u32
+            u32::from(cdf[symbol - 1])
         } else {
             0
         };
-        self.bits += self.table[((hi - lo) >> 3) as usize] as u64;
+        self.bits += u64::from(self.table[((hi - lo) >> 3) as usize]);
     }
 
     #[inline(always)]
@@ -624,7 +627,7 @@ impl SymbolEncoder {
     #[inline(always)]
     pub(crate) fn write_symbol(&mut self, cdf: &mut [u16], symbol: usize) {
         if self.counting {
-            self.bits += symbol_cost(cdf, symbol) as u64;
+            self.bits += u64::from(symbol_cost(cdf, symbol));
             return;
         }
         self.code_symbol(cdf, symbol);
@@ -640,13 +643,13 @@ impl SymbolEncoder {
                 return r;
             }
             let s = s as usize;
-            let f = (1u32 << 15) - cdf[s] as u32;
+            let f = (1u32 << 15) - u32::from(cdf[s]);
             (((r >> 8) * (f >> EC_PROB_SHIFT)) >> (7 - EC_PROB_SHIFT))
                 + EC_MIN_PROB * (n - s - 1) as u32
         };
         let prev = thresh(symbol as isize - 1);
         let cur = thresh(symbol as isize);
-        self.low += (r - prev) as u64;
+        self.low += u64::from(r - prev);
         self.range = prev - cur;
         if self.low >> self.cnt != 0 {
             self.low &= (1u64 << self.cnt) - 1;
@@ -792,10 +795,10 @@ impl<'a> Coder<'a> {
         &mut self,
         d: SymbolDecoder<'a>,
     ) -> (SymbolDecoder<'a>, ReferenceSymbolDecoder<'a>) {
-        match std::mem::replace(self, Coder::Dec(d)) {
-            Coder::Both(d, r) => (d, r),
-            _ => unreachable!("only a checked decoder is split"),
-        }
+        let Coder::Both(d, r) = std::mem::replace(self, Coder::Dec(d)) else {
+            unreachable!("only a checked decoder is split");
+        };
+        (d, r)
     }
 
     /// Back to [`Coder::Both`] after [`Self::split`], the decoder being
@@ -822,6 +825,10 @@ impl<'a> Coder<'a> {
     /// See above.
     #[cfg(not(feature = "encoder"))]
     #[inline(always)]
+    #[allow(
+        clippy::unused_self,
+        reason = "the same signature as with the encoder, which uses it"
+    )]
     pub(crate) const fn encoding(&self) -> bool {
         false
     }
@@ -1085,12 +1092,11 @@ mod tests {
             let mut c4: [u16; 5] = [24000, 29000, 31000, 32768, 0];
             let n = 1 + xorshift(&mut seed) % 3000;
             for _ in 0..n {
-                match xorshift(&mut seed) % 3 {
-                    0 => e.write_bool(xorshift(&mut seed) & 1),
-                    _ => {
-                        let v = (xorshift(&mut seed) % 4).min(xorshift(&mut seed) % 4);
-                        e.write_symbol(&mut c4, v as usize);
-                    }
+                if xorshift(&mut seed).is_multiple_of(3) {
+                    e.write_bool(xorshift(&mut seed) & 1);
+                } else {
+                    let v = (xorshift(&mut seed) % 4).min(xorshift(&mut seed) % 4);
+                    e.write_symbol(&mut c4, v as usize);
                 }
             }
             let data = e.finish();
@@ -1129,14 +1135,14 @@ mod tests {
             for _ in 0..200 {
                 // Any CDF: sorted values, some of them equal or at the ends.
                 let mut cdf = vec![0u16; n + 1];
-                for v in cdf[..n - 1].iter_mut() {
+                for v in &mut cdf[..n - 1] {
                     *v = match xorshift(&mut seed) % 5 {
                         0 => 0,
                         1 => 1 << 15,
                         _ => (xorshift(&mut seed) % 32769) as u16,
                     };
                 }
-                cdf[..n - 1].sort();
+                cdf[..n - 1].sort_unstable();
                 cdf[n - 1] = 1 << 15;
                 for _ in 0..300 {
                     update_cdf(&mut cdf, xorshift(&mut seed) as usize % n);

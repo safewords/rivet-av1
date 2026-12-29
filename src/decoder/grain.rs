@@ -1,6 +1,6 @@
 //! The film grain synthesis process (7.18.3), applied to output frames.
 
-use crate::consts::*;
+use crate::consts::{MC_IDENTITY, clip3, round2};
 use crate::header::FilmGrainParams;
 use crate::obu::SequenceHeader;
 use crate::tables::GAUSSIAN_SEQUENCE;
@@ -42,7 +42,7 @@ pub(crate) fn apply(
     // The generate grain process (7.18.3.3).
     let mut luma_grain = vec![[0i32; 82]; 73];
     let shift = (12 - bd + g.grain_scale_shift as i32) as u32;
-    for row in luma_grain.iter_mut() {
+    for row in &mut luma_grain {
         for v in row.iter_mut() {
             let gv = if g.num_y_points > 0 {
                 GAUSSIAN_SEQUENCE[rng.get(11) as usize]
@@ -305,15 +305,15 @@ pub(crate) fn apply(
                 let luma_next_x = (luma_x + 1).min(w - 1);
                 let average_luma = if sub_x != 0 {
                     round2(
-                        planes[0][luma_y * w + luma_x] as i32
-                            + planes[0][luma_y * w + luma_next_x] as i32,
+                        i32::from(planes[0][luma_y * w + luma_x])
+                            + i32::from(planes[0][luma_y * w + luma_next_x]),
                         1,
                     )
                 } else {
-                    planes[0][luma_y * w + luma_x] as i32
+                    i32::from(planes[0][luma_y * w + luma_x])
                 };
                 if g.num_cb_points > 0 || g.chroma_scaling_from_luma {
-                    let orig = planes[1][yy * cw + xx] as i32;
+                    let orig = i32::from(planes[1][yy * cw + xx]);
                     let merged = if g.chroma_scaling_from_luma {
                         average_luma
                     } else {
@@ -326,7 +326,7 @@ pub(crate) fn apply(
                     planes[1][yy * cw + xx] = clip3(min_value, max_chroma, orig + noise) as u16;
                 }
                 if g.num_cr_points > 0 || g.chroma_scaling_from_luma {
-                    let orig = planes[2][yy * cw + xx] as i32;
+                    let orig = i32::from(planes[2][yy * cw + xx]);
                     let merged = if g.chroma_scaling_from_luma {
                         average_luma
                     } else {
@@ -344,7 +344,7 @@ pub(crate) fn apply(
     if g.num_y_points > 0 {
         for yy in 0..h {
             for xx in 0..w {
-                let orig = planes[0][yy * w + xx] as i32;
+                let orig = i32::from(planes[0][yy * w + xx]);
                 let noise = noise_image[0][yy * w + xx];
                 let noise = round2(scale_lut(0, orig) * noise, scaling_shift);
                 planes[0][yy * w + xx] = clip3(min_value, max_luma, orig + noise) as u16;

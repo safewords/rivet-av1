@@ -29,6 +29,7 @@ pub struct Y4mInfo {
 impl Y4mInfo {
     /// The `C` tag for this format (`420jpeg` at 8 bits, as most tools
     /// write it, `420p10`, `444p12`, `mono10`, ...).
+    #[must_use]
     pub fn colorspace(&self) -> String {
         let base = match self.chroma {
             ChromaFormat::Yuv420 => "420",
@@ -46,6 +47,7 @@ impl Y4mInfo {
 
     /// The file's header line, with its newline (30 frames a second,
     /// progressive, square samples).
+    #[must_use]
     pub fn header(&self) -> String {
         format!(
             "YUV4MPEG2 W{} H{} F30:1 Ip A1:1 C{}\n",
@@ -86,6 +88,10 @@ fn parse_colorspace(c: &str) -> Result<(ChromaFormat, u32)> {
 
 /// Reads a Y4M file's header: its geometry, and where its first frame
 /// starts.
+///
+/// # Errors
+/// [`Error::InvalidInput`] when it is not a Y4M header, has no width or height,
+/// or has a tag that cannot be read or a colour space not known here.
 pub fn parse_header(data: &[u8]) -> Result<(Y4mInfo, usize)> {
     if !data.starts_with(b"YUV4MPEG2") {
         return Err(Error::invalid("not a Y4M file"));
@@ -121,6 +127,10 @@ pub fn parse_header(data: &[u8]) -> Result<(Y4mInfo, usize)> {
 }
 
 /// Reads up to `max` frames of a Y4M file (all of them with `usize::MAX`).
+///
+/// # Errors
+/// [`Error::InvalidInput`] when the header cannot be read ([`parse_header`]), or a
+/// frame does not start with `FRAME` or is cut short.
 pub fn read(data: &[u8], max: usize) -> Result<(Y4mInfo, Vec<Frame>)> {
     let (info, mut pos) = parse_header(data)?;
     // The header may claim any size: nothing of it is allocated before the file
@@ -192,7 +202,7 @@ mod tests {
         let file = b"YUV4MPEG2 W4000000000 H4000000000 C420\nFRAME\n";
         assert!(read(file, usize::MAX).is_err());
         let none = b"YUV4MPEG2 W4000000000 H4000000000 C420\n";
-        assert!(read(none, usize::MAX).unwrap().1.is_empty());
+        assert_eq!(read(none, usize::MAX).unwrap().1.len(), 0);
     }
 
     #[test]

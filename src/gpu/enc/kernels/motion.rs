@@ -1,7 +1,7 @@
 //! The source, the small pictures, and the motion search.
 
 use super::super::av1_dec::{Clip, Pred, SUBPEL_FILTERS, at_mut, get, load, predict, round2};
-use super::*;
+use super::{EncPicture, LEVELS, SIDES, TRIES, difference_bits, mv, mv_yx, pairs, satd};
 
 /// One unit of one plane of the source, from the caller's samples to 16
 /// bits, the last row and column repeated past the picture's edge.
@@ -23,9 +23,9 @@ pub unsafe fn av1_enc_source(e: &EncPicture, item: u32) {
             let at = (row + x.min(w - 1) * e.raw_bytes) as usize;
             // SAFETY: a sample of the caller's, and one of the plane.
             unsafe {
-                let mut v = *raw.add(at) as u16;
+                let mut v = u16::from(*raw.add(at));
                 if e.raw_bytes == 2 {
-                    v |= (*raw.add(at + 1) as u16) << 8;
+                    v |= u16::from(*raw.add(at + 1)) << 8;
                 }
                 *e.est.at(plane, x, y) = v;
             }
@@ -59,11 +59,11 @@ pub unsafe fn av1_enc_small(e: &EncPicture, item: u32) {
             let mut k = 0;
             while k < step * step {
                 // SAFETY: a sample of the unit.
-                s += unsafe {
+                s += u32::from(unsafe {
                     *from.add(
                         ((y * step + k / step) * e.pic.stride[0] + x * step + k % step) as usize,
                     )
-                } as u32;
+                });
                 k += 1;
             }
             // SAFETY: this unit's of the small picture.
@@ -112,7 +112,7 @@ pub unsafe fn av1_enc_halves(e: &EncPicture, item: u32) {
         let v = half_way(|k| {
             let (x, y) = ((x + k * dx).clip(0, last_x), (y + k * dy).clip(0, last_y));
             // SAFETY: a sample of the picture, or of the plane before.
-            unsafe { load(from, y as u32 * stride + x as u32) as i32 }
+            unsafe { i32::from(load(from, y as u32 * stride + x as u32)) }
         });
         // SAFETY: the unit's own.
         unsafe {
@@ -215,7 +215,7 @@ impl Near {
             let x = (self.at[k][0] + i as i32).clip(0, self.last[0]) as u32;
             let y = (self.at[k][1] + j as i32).clip(0, self.last[1]) as u32;
             // SAFETY: a sample of the plane.
-            unsafe { load(self.from[k], y * self.stride[k] + x) as i32 }
+            unsafe { i32::from(load(self.from[k], y * self.stride[k] + x)) }
         };
         if self.two {
             (one(0) + one(1) + 1) >> 1
@@ -233,6 +233,10 @@ impl Near {
 /// The samples are the plane's, whose address is a multiple of eight, as
 /// is that of the word its last sample is in.
 #[inline(always)]
+#[allow(
+    clippy::cast_ptr_alignment,
+    reason = "the plane's address is a multiple of eight (see Safety)"
+)]
 unsafe fn row_of_pairs(plane: *const u16, at: u32) -> [i32; 4] {
     let shift = (at & 3) * 16;
     // SAFETY: words with a sample each of the eight.
@@ -360,7 +364,7 @@ unsafe fn small_sad(
                     // SAFETY: samples of the small pictures.
                     let (a, b) =
                         unsafe { (*src.add((sy + sx) as usize), *from.add((ry + rx) as usize)) };
-                    s += a.abs_diff(b) as u32;
+                    s += u32::from(a.abs_diff(b));
                     i += 1;
                 }
             }
@@ -536,6 +540,10 @@ fn search_item(e: &EncPicture, item: u32) -> (u32, u32, u32, u32) {
 /// # Safety
 /// The stage before is done.
 #[inline(always)]
+#[allow(
+    clippy::match_same_arms,
+    reason = "an arm for each candidate, in the order they are tried"
+)]
 unsafe fn try_mv(
     e: &EncPicture,
     stage: u32,
@@ -818,7 +826,7 @@ unsafe fn whole_sad(e: &EncPicture, k: u32, [ux, uy]: [u32; 2], v: u32) -> u32 {
             let ry = (y + j0 as i32).clip(0, r.last_y[0]) as u32;
             let a = *e.est.at(0, ux * 8 + i0, uy * 8 + j0);
             let b = *r.planes[0].add((ry * r.stride[0] + rx) as usize);
-            s += a.abs_diff(b) as u32;
+            s += u32::from(a.abs_diff(b));
             i += 1;
         }
     }
@@ -978,8 +986,8 @@ pub unsafe fn av1_enc_pair(e: &EncPicture, item: u32) {
         let v = best_mvs(e, level, ux, uy, refs);
         let at = [ux * 8, uy * 8];
         let (a, b) = (
-            near(e, refs[0] as u32, at, v[0]),
-            near(e, refs[1] as u32, at, v[1]),
+            near(e, u32::from(refs[0]), at, v[0]),
+            near(e, u32::from(refs[1]), at, v[1]),
         );
         let source = source_rows(e, [ux, uy]);
         *e.pair.add(item as usize) =
@@ -1002,7 +1010,7 @@ pub(crate) unsafe fn best_mvs(
     let b = e.block(level, ux, uy);
     let from = get(&e.mvs, (SEARCH_STAGES as usize - 1) & 1);
     // SAFETY: a block of the search.
-    let of = |k: u8| unsafe { load(from, k as u32 * LEVELS * e.units() + b) };
+    let of = |k: u8| unsafe { load(from, u32::from(k) * LEVELS * e.units() + b) };
     [of(refs[0]), of(refs[1])]
 }
 

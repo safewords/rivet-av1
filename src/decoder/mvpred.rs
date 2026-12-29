@@ -1,10 +1,15 @@
 //! Motion vector prediction (7.10.2), overlappable candidates (7.10.3) and
 //! the warp sample search (7.10.4).
 
-use crate::consts::*;
+use crate::consts::{
+    BLOCK_8X8, BLOCK_64X64, GLOBAL_GLOBALMV, GLOBALMV, IDENTITY, INTRA_FRAME,
+    LEAST_SQUARES_SAMPLES_MAX, MAX_REF_MV_STACK_SIZE, MI_SIZE, MV_BORDER, NEAR_NEWMV,
+    NEAREST_NEWMV, NEW_NEARESTMV, NEW_NEARMV, NEW_NEWMV, NEWMV, NONE, REF_CAT_LEVEL, TRANSLATION,
+    WARPEDMODEL_PREC_BITS, block_height, block_width, clip3, round2signed_64,
+};
 use crate::decoder::state::Mv;
 use crate::decoder::tile::TileDecoder;
-use crate::tables::*;
+use crate::tables::{NUM_4X4_BLOCKS_HIGH, NUM_4X4_BLOCKS_WIDE};
 
 impl TileDecoder<'_, '_> {
     /// The find MV stack process (7.10.2).
@@ -31,7 +36,7 @@ impl TileDecoder<'_, '_> {
         if self.b.found_match {
             found_above_match = true;
         }
-        self.b.close_matches = found_above_match as usize + found_left_match as usize;
+        self.b.close_matches = usize::from(found_above_match) + usize::from(found_left_match);
         let num_nearest = self.b.num_mv_found;
         let num_new = self.b.new_mv_count;
         if num_nearest > 0 {
@@ -71,7 +76,7 @@ impl TileDecoder<'_, '_> {
         if self.b.found_match {
             found_left_match = true;
         }
-        self.b.total_matches = found_above_match as usize + found_left_match as usize;
+        self.b.total_matches = usize::from(found_above_match) + usize::from(found_left_match);
         self.sort_stack(0, num_nearest, is_compound);
         self.sort_stack(num_nearest, self.b.num_mv_found, is_compound);
         if self.b.num_mv_found < 2 {
@@ -84,10 +89,10 @@ impl TileDecoder<'_, '_> {
     fn setup_global_mv(&self, ref_list: usize) -> Mv {
         let rf = self.b.ref_frame[ref_list];
         let mut mv;
-        let typ = if rf != INTRA_FRAME {
-            self.f.hdr.gm_type[rf as usize]
-        } else {
+        let typ = if rf == INTRA_FRAME {
             IDENTITY
+        } else {
+            self.f.hdr.gm_type[rf as usize]
         };
         if rf == INTRA_FRAME || typ == IDENTITY {
             mv = [0, 0];
@@ -102,10 +107,12 @@ impl TileDecoder<'_, '_> {
             let ms = self.b.mi_size;
             let x = (self.b.mi_col * MI_SIZE + block_width(ms) / 2) as i64 - 1;
             let y = (self.b.mi_row * MI_SIZE + block_height(ms) / 2) as i64 - 1;
-            let xc =
-                (gm[2] as i64 - (1 << WARPEDMODEL_PREC_BITS)) * x + gm[3] as i64 * y + gm[0] as i64;
-            let yc =
-                gm[4] as i64 * x + (gm[5] as i64 - (1 << WARPEDMODEL_PREC_BITS)) * y + gm[1] as i64;
+            let xc = (i64::from(gm[2]) - (1 << WARPEDMODEL_PREC_BITS)) * x
+                + i64::from(gm[3]) * y
+                + i64::from(gm[0]);
+            let yc = i64::from(gm[4]) * x
+                + (i64::from(gm[5]) - (1 << WARPEDMODEL_PREC_BITS)) * y
+                + i64::from(gm[1]);
             if self.f.hdr.allow_high_precision_mv {
                 mv = [
                     round2signed_64(yc, WARPEDMODEL_PREC_BITS - 3) as i32,
@@ -259,33 +266,7 @@ impl TileDecoder<'_, '_> {
             self.b.zero_mv_context = 1;
         }
         let invalid = -1 << 15;
-        if !is_compound {
-            let mut cand = self.f.motion_field[self.b.ref_frame[0] as usize][y8 * w8 + x8];
-            if cand[0] == invalid {
-                return;
-            }
-            self.lower_mv_precision(&mut cand);
-            if delta_row == 0 && delta_col == 0 {
-                self.b.zero_mv_context = ((cand[0] - self.b.global_mvs[0][0]).abs() >= 16
-                    || (cand[1] - self.b.global_mvs[0][1]).abs() >= 16)
-                    as usize;
-            }
-            let n = self.b.num_mv_found;
-            let mut idx = 0;
-            while idx < n {
-                if cand == self.b.ref_stack_mv[idx][0] {
-                    break;
-                }
-                idx += 1;
-            }
-            if idx < n {
-                self.b.weight_stack[idx] += 2;
-            } else if n < MAX_REF_MV_STACK_SIZE {
-                self.b.ref_stack_mv[n][0] = cand;
-                self.b.weight_stack[n] = 2;
-                self.b.num_mv_found += 1;
-            }
-        } else {
+        if is_compound {
             let mut c0 = self.f.motion_field[self.b.ref_frame[0] as usize][y8 * w8 + x8];
             if c0[0] == invalid {
                 return;
@@ -298,11 +279,12 @@ impl TileDecoder<'_, '_> {
             self.lower_mv_precision(&mut c1);
             if delta_row == 0 && delta_col == 0 {
                 let g = self.b.global_mvs;
-                self.b.zero_mv_context = ((c0[0] - g[0][0]).abs() >= 16
-                    || (c0[1] - g[0][1]).abs() >= 16
-                    || (c1[0] - g[1][0]).abs() >= 16
-                    || (c1[1] - g[1][1]).abs() >= 16)
-                    as usize;
+                self.b.zero_mv_context = usize::from(
+                    (c0[0] - g[0][0]).abs() >= 16
+                        || (c0[1] - g[0][1]).abs() >= 16
+                        || (c1[0] - g[1][0]).abs() >= 16
+                        || (c1[1] - g[1][1]).abs() >= 16,
+                );
             }
             let n = self.b.num_mv_found;
             let mut idx = 0;
@@ -316,6 +298,33 @@ impl TileDecoder<'_, '_> {
                 self.b.weight_stack[idx] += 2;
             } else if n < MAX_REF_MV_STACK_SIZE {
                 self.b.ref_stack_mv[n] = [c0, c1];
+                self.b.weight_stack[n] = 2;
+                self.b.num_mv_found += 1;
+            }
+        } else {
+            let mut cand = self.f.motion_field[self.b.ref_frame[0] as usize][y8 * w8 + x8];
+            if cand[0] == invalid {
+                return;
+            }
+            self.lower_mv_precision(&mut cand);
+            if delta_row == 0 && delta_col == 0 {
+                self.b.zero_mv_context = usize::from(
+                    (cand[0] - self.b.global_mvs[0][0]).abs() >= 16
+                        || (cand[1] - self.b.global_mvs[0][1]).abs() >= 16,
+                );
+            }
+            let n = self.b.num_mv_found;
+            let mut idx = 0;
+            while idx < n {
+                if cand == self.b.ref_stack_mv[idx][0] {
+                    break;
+                }
+                idx += 1;
+            }
+            if idx < n {
+                self.b.weight_stack[idx] += 2;
+            } else if n < MAX_REF_MV_STACK_SIZE {
+                self.b.ref_stack_mv[n][0] = cand;
                 self.b.weight_stack[n] = 2;
                 self.b.num_mv_found += 1;
             }
@@ -336,12 +345,12 @@ impl TileDecoder<'_, '_> {
         }
         if !is_compound {
             for cand_list in 0..2 {
-                if m.ref_frame[cand_list] as i32 == self.b.ref_frame[0] {
+                if i32::from(m.ref_frame[cand_list]) == self.b.ref_frame[0] {
                     self.search_stack(mv_row, mv_col, cand_list, weight);
                 }
             }
-        } else if m.ref_frame[0] as i32 == self.b.ref_frame[0]
-            && m.ref_frame[1] as i32 == self.b.ref_frame[1]
+        } else if i32::from(m.ref_frame[0]) == self.b.ref_frame[0]
+            && i32::from(m.ref_frame[1]) == self.b.ref_frame[1]
         {
             self.compound_search_stack(mv_row, mv_col, weight);
         }
@@ -390,7 +399,7 @@ impl TileDecoder<'_, '_> {
                 }
             }
         }
-        for mv in cand_mvs.iter_mut() {
+        for mv in &mut cand_mvs {
             self.lower_mv_precision(mv);
         }
         self.b.found_match = true;
@@ -463,7 +472,7 @@ impl TileDecoder<'_, '_> {
                 let m = *self.mi(r, c);
                 if is_compound {
                     for cand_list in 0..2 {
-                        let cand_ref = m.ref_frame[cand_list] as i32;
+                        let cand_ref = i32::from(m.ref_frame[cand_list]);
                         if cand_ref > INTRA_FRAME {
                             for list in 0..2 {
                                 let mut cand_mv = m.mv[cand_list];
@@ -486,7 +495,7 @@ impl TileDecoder<'_, '_> {
                     }
                 } else {
                     for cand_list in 0..2 {
-                        let cand_ref = m.ref_frame[cand_list] as i32;
+                        let cand_ref = i32::from(m.ref_frame[cand_list]);
                         if cand_ref > INTRA_FRAME {
                             let mut cand_mv = m.mv[cand_list];
                             if self.f.hdr.ref_frame_sign_bias[cand_ref as usize]
@@ -549,7 +558,7 @@ impl TileDecoder<'_, '_> {
                 self.b.weight_stack[n] = 2;
                 self.b.num_mv_found += 1;
             } else {
-                for c in combined.iter() {
+                for c in &combined {
                     let n = self.b.num_mv_found;
                     self.b.ref_stack_mv[n] = *c;
                     self.b.weight_stack[n] = 2;
@@ -630,7 +639,7 @@ impl TileDecoder<'_, '_> {
             let w4 = NUM_4X4_BLOCKS_WIDE[ms];
             let mut x4 = self.b.mi_col;
             while x4 < self.f.mi_cols.min(self.b.mi_col + w4) {
-                if self.mi(self.b.mi_row - 1, x4 | 1).ref_frame[0] as i32 > INTRA_FRAME {
+                if i32::from(self.mi(self.b.mi_row - 1, x4 | 1).ref_frame[0]) > INTRA_FRAME {
                     return true;
                 }
                 x4 += 2;
@@ -640,7 +649,7 @@ impl TileDecoder<'_, '_> {
             let h4 = NUM_4X4_BLOCKS_HIGH[ms];
             let mut y4 = self.b.mi_row;
             while y4 < self.f.mi_rows.min(self.b.mi_row + h4) {
-                if self.mi(y4 | 1, self.b.mi_col - 1).ref_frame[0] as i32 > INTRA_FRAME {
+                if i32::from(self.mi(y4 | 1, self.b.mi_col - 1).ref_frame[0]) > INTRA_FRAME {
                     return true;
                 }
                 y4 += 2;
@@ -729,10 +738,10 @@ impl TileDecoder<'_, '_> {
         if !m.written {
             return;
         }
-        if m.ref_frame[0] as i32 != self.b.ref_frame[0] {
+        if i32::from(m.ref_frame[0]) != self.b.ref_frame[0] {
             return;
         }
-        if m.ref_frame[1] as i32 != NONE {
+        if i32::from(m.ref_frame[1]) != NONE {
             return;
         }
         let cand_sz = m.mi_size as usize;

@@ -18,7 +18,7 @@ pub(crate) fn filter_row(src: &[u16], f: &[i32; 8], round0: u32, out: &mut [i32]
         unsafe { filter_row_avx2(src, f, round0, out) };
         return;
     }
-    filter_row_scalar(src, f, round0, out)
+    filter_row_scalar(src, f, round0, out);
 }
 
 /// The vertical filter of output row `r` over the intermediate array
@@ -39,7 +39,7 @@ pub(crate) fn filter_col(
         unsafe { filter_col_avx2(inter, r, w, f, round1, out) };
         return;
     }
-    filter_col_scalar(inter, r, w, f, round1, out)
+    filter_col_scalar(inter, r, w, f, round1, out);
 }
 
 pub(crate) fn filter_row_scalar(src: &[u16], f: &[i32; 8], round0: u32, out: &mut [i32]) {
@@ -47,7 +47,7 @@ pub(crate) fn filter_row_scalar(src: &[u16], f: &[i32; 8], round0: u32, out: &mu
     let add = (1 << round0) >> 1;
     if f[3] == 128 {
         for c in 0..w {
-            out[c] = (128 * src[c + 3] as i32 + add) >> round0;
+            out[c] = (128 * i32::from(src[c + 3]) + add) >> round0;
         }
         return;
     }
@@ -57,7 +57,7 @@ pub(crate) fn filter_row_scalar(src: &[u16], f: &[i32; 8], round0: u32, out: &mu
         let ft = f[t];
         let s = &src[t..t + w];
         for c in 0..w {
-            acc[c] += ft * s[c] as i32;
+            acc[c] += ft * i32::from(s[c]);
         }
     }
     for c in 0..w {
@@ -101,6 +101,7 @@ pub(crate) fn filter_col_scalar(
 /// blocks 4 wide four, the bilinear one two.)
 #[cfg_attr(target_arch = "x86_64", allow(dead_code))]
 #[derive(Clone, Copy, Debug)]
+#[allow(clippy::struct_field_names, reason = "`taps` is the taps themselves")]
 pub(crate) struct Taps {
     /// Which tap of the eight the run starts at.
     pub(crate) first: usize,
@@ -308,7 +309,7 @@ pub(crate) fn taps8_scalar<const N: usize>(
     out: &mut [i16],
 ) {
     const LANES: u64 = 0x0001_0001_0001_0001;
-    let size: [u64; N] = std::array::from_fn(|t| taps[t].unsigned_abs() as u64);
+    let size: [u64; N] = std::array::from_fn(|t| u64::from(taps[t].unsigned_abs()));
     let add = LIFT8 + ((1 << shift) >> 1);
     let sub = LIFT8 >> shift;
     // After the shift a lane's top bits are its neighbour's: masked off.
@@ -328,8 +329,10 @@ pub(crate) fn taps8_scalar<const N: usize>(
             let under = &s[c..c + (N - 1) * step + 4];
             for t in 0..N {
                 let q: &[u16; 4] = under[t * step..][..4].try_into().unwrap();
-                let word =
-                    q[0] as u64 | (q[1] as u64) << 16 | (q[2] as u64) << 32 | (q[3] as u64) << 48;
+                let word = u64::from(q[0])
+                    | u64::from(q[1]) << 16
+                    | u64::from(q[2]) << 32
+                    | u64::from(q[3]) << 48;
                 if taps[t] >= 0 {
                     pos = pos.wrapping_add(size[t].wrapping_mul(word));
                 } else {
@@ -371,13 +374,13 @@ pub(crate) fn rows16_scalar<const N: usize>(
     round0: u32,
     out: &mut [i16],
 ) {
-    let taps: [i32; N] = std::array::from_fn(|t| taps[t] as i32);
+    let taps: [i32; N] = std::array::from_fn(|t| i32::from(taps[t]));
     for r in 0..rows {
         let s = &src[r * stride..][..w + N - 1];
         for (c, o) in out[r * w..][..w].iter_mut().enumerate() {
             let mut acc = add;
             for t in 0..N {
-                acc += taps[t] * s[c + t] as i32;
+                acc += taps[t] * i32::from(s[c + t]);
             }
             *o = (acc >> round0) as i16;
         }
@@ -394,14 +397,14 @@ pub(crate) trait Lane16: Copy {
 impl Lane16 for i16 {
     #[inline(always)]
     fn value(self) -> i32 {
-        self as i32
+        i32::from(self)
     }
 }
 
 impl Lane16 for u16 {
     #[inline(always)]
     fn value(self) -> i32 {
-        self as i16 as i32
+        i32::from(self as i16)
     }
 }
 
@@ -470,7 +473,7 @@ pub(crate) fn cols16_scalar<T: Lane16, const N: usize>(
     shift: u32,
     out: &mut [i16],
 ) {
-    let taps: [i32; N] = std::array::from_fn(|t| taps[t] as i32);
+    let taps: [i32; N] = std::array::from_fn(|t| i32::from(taps[t]));
     for r in 0..h {
         let rows: [&[T]; N] = std::array::from_fn(|t| &src[(r + t) * stride..][..w]);
         for (c, o) in out[r * w..][..w].iter_mut().enumerate() {
@@ -536,7 +539,7 @@ pub(crate) fn dot8<T: Lane16>(v: &[T], taps: &[i16; 8]) -> i32 {
 pub(crate) fn dot8_scalar<T: Lane16>(v: &[T], taps: &[i16; 8]) -> i32 {
     let mut sum = 0;
     for (&v, &t) in v[..8].iter().zip(taps) {
-        sum += v.value() * t as i32;
+        sum += v.value() * i32::from(t);
     }
     sum
 }
@@ -605,7 +608,7 @@ pub(crate) fn avg_samples(
         unsafe { avg_samples_neon(a, a_stride, b, b_stride, w, h, dst, dst_stride) };
         return;
     }
-    avg_samples_scalar(a, a_stride, b, b_stride, w, h, dst, dst_stride)
+    avg_samples_scalar(a, a_stride, b, b_stride, w, h, dst, dst_stride);
 }
 
 /// The average of a compound block's two predictions (7.11.3.1), as
@@ -633,7 +636,7 @@ pub(crate) fn compound_avg(
         unsafe { compound_avg_neon(a, b, c, w, h, dst, dst_stride) };
         return;
     }
-    compound_avg_scalar(a, b, c, w, h, dst, dst_stride)
+    compound_avg_scalar(a, b, c, w, h, dst, dst_stride);
 }
 
 /// The scalar version of [`avg_samples`], four samples at a time as the
@@ -654,7 +657,7 @@ pub(crate) fn avg_samples_scalar(
     // What a shift right by one leaves of each lane.
     const LOW: u64 = 0x7fff_7fff_7fff_7fff;
     let word = |q: &[u16; 4]| {
-        q[0] as u64 | (q[1] as u64) << 16 | (q[2] as u64) << 32 | (q[3] as u64) << 48
+        u64::from(q[0]) | u64::from(q[1]) << 16 | u64::from(q[2]) << 32 | u64::from(q[3]) << 48
     };
     for r in 0..h {
         let (a, b) = (&a[r * a_stride..][..w], &b[r * b_stride..][..w]);
@@ -671,7 +674,7 @@ pub(crate) fn avg_samples_scalar(
             ];
         }
         for c in w & !3..w {
-            o[c] = ((a[c] as u32 + b[c] as u32 + 1) >> 1) as u16;
+            o[c] = ((u32::from(a[c]) + u32::from(b[c]) + 1) >> 1) as u16;
         }
     }
 }
@@ -690,7 +693,7 @@ pub(crate) fn compound_avg_scalar(
     for r in 0..h {
         let (a, b) = (&a[r * w..][..w], &b[r * w..][..w]);
         for ((o, &a), &b) in dst[r * dst_stride..][..w].iter_mut().zip(a).zip(b) {
-            *o = ((a as i32 + b as i32 + add) >> shift).clamp(0, c.maxv) as u16;
+            *o = ((i32::from(a) + i32::from(b) + add) >> shift).clamp(0, c.maxv) as u16;
         }
     }
 }
@@ -1050,7 +1053,11 @@ unsafe fn taps8_neon<const N: usize>(
     shift: u32,
     out: &mut [i16],
 ) {
-    use std::arch::aarch64::*;
+    use std::arch::aarch64::{
+        vdup_n_s16, vdup_n_u16, vdupq_n_s16, vdupq_n_u16, vld1_u16, vld1q_u16, vmla_n_u16,
+        vmlaq_n_u16, vreinterpret_s16_u16, vreinterpretq_s16_u16, vshl_u16, vshlq_u16, vst1_s16,
+        vst1q_s16, vsub_s16, vsubq_s16,
+    };
     assert!(taps.len() == N && w >= 4 && rows > 0);
     assert!(src.len() >= (rows - 1) * stride + (N - 1) * step + w && out.len() >= rows * w);
     let add = (LIFT8 + ((1 << shift) >> 1)) as u16;
@@ -1113,7 +1120,11 @@ unsafe fn rows16_neon<const N: usize>(
     round0: u32,
     out: &mut [i16],
 ) {
-    use std::arch::aarch64::*;
+    use std::arch::aarch64::{
+        vcombine_s16, vdupq_n_s32, vget_low_s16, vld1_u16, vld1q_u16, vmlal_high_n_s16,
+        vmlal_n_s16, vmovn_s32, vreinterpret_s16_u16, vreinterpretq_s16_u16, vshlq_s32, vst1_s16,
+        vst1q_s16,
+    };
     assert!(taps.len() == N && w >= 4 && rows > 0);
     assert!(src.len() >= (rows - 1) * stride + N - 1 + w && out.len() >= rows * w);
     let down = vdupq_n_s32(-(round0 as i32));
@@ -1162,13 +1173,13 @@ unsafe fn rows16_neon<const N: usize>(
 #[target_feature(enable = "neon")]
 #[inline]
 unsafe fn dot8_neon<T: Lane16>(v: &[T], taps: &[i16; 8]) -> i32 {
-    use std::arch::aarch64::*;
+    use std::arch::aarch64::{vaddvq_s32, vget_low_s16, vld1q_s16, vmlal_high_s16, vmull_s16};
     const { assert!(size_of::<T>() == 2) };
     assert!(v.len() >= 8);
     // SAFETY: eight 16-bit values each.
     let (a, f) = unsafe {
         (
-            vld1q_s16(v.as_ptr() as *const i16),
+            vld1q_s16(v.as_ptr().cast::<i16>()),
             vld1q_s16(taps.as_ptr()),
         )
     };
@@ -1193,7 +1204,10 @@ unsafe fn cols16_neon<T: Lane16, const N: usize>(
     shift: u32,
     out: &mut [i16],
 ) {
-    use std::arch::aarch64::*;
+    use std::arch::aarch64::{
+        vcombine_s16, vdup_n_s16, vdupq_n_s16, vdupq_n_s32, vget_low_s16, vld1_s16, vld1q_s16,
+        vmlal_high_n_s16, vmlal_n_s16, vmovn_s32, vshlq_s32, vst1_s16, vst1q_s16,
+    };
     const { assert!(size_of::<T>() == 2) };
     assert!(taps.len() == N && w >= 4 && h > 0);
     assert!(src.len() >= (h + N - 2) * stride + w && out.len() >= h * w);
@@ -1206,7 +1220,7 @@ unsafe fn cols16_neon<T: Lane16, const N: usize>(
             let c0 = c.min(w - 8);
             // SAFETY: column c0 of the first row of each, c0 + 8 <= w.
             let (sp, op) =
-                unsafe { (src.as_ptr().add(c0) as *const i16, out.as_mut_ptr().add(c0)) };
+                unsafe { (src.as_ptr().add(c0).cast::<i16>(), out.as_mut_ptr().add(c0)) };
             // SAFETY (every call): eight values of row i <= h + N - 2 from
             // column c0, which the assertion puts inside `src`.
             let row = |i: usize| unsafe { vld1q_s16(sp.add(i * stride)) };
@@ -1239,7 +1253,7 @@ unsafe fn cols16_neon<T: Lane16, const N: usize>(
             let c0 = c.min(w - 4);
             // SAFETY: column c0 of the first row of each, c0 + 4 <= w.
             let (sp, op) =
-                unsafe { (src.as_ptr().add(c0) as *const i16, out.as_mut_ptr().add(c0)) };
+                unsafe { (src.as_ptr().add(c0).cast::<i16>(), out.as_mut_ptr().add(c0)) };
             // SAFETY (every call): four values of row i <= h + N - 2 from
             // column c0, which the assertion puts inside `src`.
             let row = |i: usize| unsafe { vld1_s16(sp.add(i * stride)) };
@@ -1277,7 +1291,7 @@ unsafe fn avg_samples_neon(
     dst: &mut [u16],
     dst_stride: usize,
 ) {
-    use std::arch::aarch64::*;
+    use std::arch::aarch64::{vld1q_u16, vrhaddq_u16, vst1q_u16};
     assert!(w >= 8 && h > 0);
     assert!(a.len() >= (h - 1) * a_stride + w && b.len() >= (h - 1) * b_stride + w);
     assert!(dst.len() >= (h - 1) * dst_stride + w);
@@ -1317,7 +1331,10 @@ unsafe fn compound_avg_neon(
     dst: &mut [u16],
     dst_stride: usize,
 ) {
-    use std::arch::aarch64::*;
+    use std::arch::aarch64::{
+        vdupq_n_s16, vld1q_s16, vmaxq_s16, vminq_s16, vqaddq_s16, vqsubq_s16,
+        vreinterpretq_u16_s16, vshlq_s16, vst1q_u16,
+    };
     assert!(w >= 8 && h > 0 && a.len() >= h * w && b.len() >= h * w);
     assert!(dst.len() >= (h - 1) * dst_stride + w);
     let shift = vdupq_n_s16(-(1 + c.post as i16));
@@ -1348,8 +1365,16 @@ unsafe fn compound_avg_neon(
 
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
+#[allow(
+    clippy::cast_ptr_alignment,
+    reason = "the loads and stores are the ones for any alignment"
+)]
 unsafe fn filter_row_avx2(src: &[u16], f: &[i32; 8], round0: u32, out: &mut [i32]) {
-    use std::arch::x86_64::*;
+    use std::arch::x86_64::{
+        __m128i, __m256i, _mm_cvtsi32_si128, _mm_loadu_si128, _mm256_add_epi32,
+        _mm256_cvtepu16_epi32, _mm256_mullo_epi32, _mm256_set1_epi32, _mm256_setzero_si256,
+        _mm256_slli_epi32, _mm256_sra_epi32, _mm256_storeu_si256,
+    };
     let w = out.len();
     let add = _mm256_set1_epi32((1 << round0) >> 1);
     let shift = _mm_cvtsi32_si128(round0 as i32);
@@ -1364,24 +1389,28 @@ unsafe fn filter_row_avx2(src: &[u16], f: &[i32; 8], round0: u32, out: &mut [i32
         let mut acc = _mm256_setzero_si256();
         if f[3] == 128 {
             // SAFETY: c0 + 3 + 8 <= w + 7 <= src.len().
-            let s = unsafe { _mm_loadu_si128(sp.add(c0 + 3) as *const __m128i) };
+            let s = unsafe { _mm_loadu_si128(sp.add(c0 + 3).cast::<__m128i>()) };
             acc = _mm256_slli_epi32(_mm256_cvtepu16_epi32(s), 7);
         } else {
             for (t, tap) in taps.iter().enumerate() {
                 // SAFETY: c0 + t + 8 <= w + 7 <= src.len().
-                let s = unsafe { _mm_loadu_si128(sp.add(c0 + t) as *const __m128i) };
+                let s = unsafe { _mm_loadu_si128(sp.add(c0 + t).cast::<__m128i>()) };
                 acc = _mm256_add_epi32(acc, _mm256_mullo_epi32(_mm256_cvtepu16_epi32(s), *tap));
             }
         }
         let v = _mm256_sra_epi32(_mm256_add_epi32(acc, add), shift);
         // SAFETY: c0 + 8 <= w.
-        unsafe { _mm256_storeu_si256(op.add(c0) as *mut __m256i, v) };
+        unsafe { _mm256_storeu_si256(op.add(c0).cast::<__m256i>(), v) };
         c = c0 + 8;
     }
 }
 
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
+#[allow(
+    clippy::cast_ptr_alignment,
+    reason = "the loads and stores are the ones for any alignment"
+)]
 unsafe fn filter_col_avx2(
     inter: &[i32],
     r: usize,
@@ -1390,7 +1419,11 @@ unsafe fn filter_col_avx2(
     round1: u32,
     out: &mut [i32],
 ) {
-    use std::arch::x86_64::*;
+    use std::arch::x86_64::{
+        __m256i, _mm_cvtsi32_si128, _mm256_add_epi32, _mm256_loadu_si256, _mm256_mullo_epi32,
+        _mm256_set1_epi32, _mm256_setzero_si256, _mm256_slli_epi32, _mm256_sra_epi32,
+        _mm256_storeu_si256,
+    };
     let add = _mm256_set1_epi32((1 << round1) >> 1);
     let shift = _mm_cvtsi32_si128(round1 as i32);
     let taps: [__m256i; 8] = std::array::from_fn(|t| _mm256_set1_epi32(f[t]));
@@ -1402,18 +1435,18 @@ unsafe fn filter_col_avx2(
         let mut acc = _mm256_setzero_si256();
         if f[3] == 128 {
             // SAFETY: row r + 3 of the intermediate array.
-            let s = unsafe { _mm256_loadu_si256(ip.add((r + 3) * w + c0) as *const __m256i) };
+            let s = unsafe { _mm256_loadu_si256(ip.add((r + 3) * w + c0).cast::<__m256i>()) };
             acc = _mm256_slli_epi32(s, 7);
         } else {
             for (t, tap) in taps.iter().enumerate() {
                 // SAFETY: rows r..r + 8 of the intermediate array.
-                let s = unsafe { _mm256_loadu_si256(ip.add((r + t) * w + c0) as *const __m256i) };
+                let s = unsafe { _mm256_loadu_si256(ip.add((r + t) * w + c0).cast::<__m256i>()) };
                 acc = _mm256_add_epi32(acc, _mm256_mullo_epi32(s, *tap));
             }
         }
         let v = _mm256_sra_epi32(_mm256_add_epi32(acc, add), shift);
         // SAFETY: c0 + 8 <= w = out.len().
-        unsafe { _mm256_storeu_si256(op.add(c0) as *mut __m256i, v) };
+        unsafe { _mm256_storeu_si256(op.add(c0).cast::<__m256i>(), v) };
         c = c0 + 8;
     }
 }
@@ -1434,8 +1467,14 @@ mod tests {
                 let pos: i32 = f.iter().filter(|&&t| t > 0).sum();
                 let neg: i32 = f.iter().filter(|&&t| t < 0).sum();
                 let add = (1 << round0) >> 1;
-                assert!((max * pos + add) >> round0 <= i16::MAX as i32, "{bd} {f:?}");
-                assert!((max * neg + add) >> round0 >= i16::MIN as i32, "{bd} {f:?}");
+                assert!(
+                    (max * pos + add) >> round0 <= i32::from(i16::MAX),
+                    "{bd} {f:?}"
+                );
+                assert!(
+                    (max * neg + add) >> round0 >= i32::from(i16::MIN),
+                    "{bd} {f:?}"
+                );
             }
         }
     }
@@ -1453,8 +1492,8 @@ mod tests {
             seed % n
         };
         for bd in [8u32, 10, 12] {
-            for filt in SUBPEL_FILTERS.iter() {
-                for f in filt.iter() {
+            for filt in &SUBPEL_FILTERS {
+                for f in filt {
                     for w in [4usize, 8, 12, 16, 32, 64, 128] {
                         let src: Vec<u16> = (0..w + 7).map(|_| rnd(1 << bd) as u16).collect();
                         let round0 = if bd == 12 { 5 } else { 3 };
@@ -1506,8 +1545,8 @@ mod tests {
         for bd in [8u32, 10, 12] {
             let (lo, hi) = compound_range(bd);
             let bias = Compound::new(bd, 0).bias;
-            assert!(lo - bias >= i16::MIN as i32, "{bd}-bit: {lo}");
-            assert!(hi - bias <= i16::MAX as i32, "{bd}-bit: {hi}");
+            assert!(lo - bias >= i32::from(i16::MIN), "{bd}-bit: {lo}");
+            assert!(hi - bias <= i32::from(i16::MAX), "{bd}-bit: {hi}");
         }
     }
 
@@ -1570,8 +1609,8 @@ mod tests {
                     let s0: Vec<u16> = (0..h * s0s).map(|_| rnd(1 << bd) as u16).collect();
                     let s1: Vec<u16> = (0..h * s1s).map(|_| rnd(1 << bd) as u16).collect();
                     let want = spec(&|r, j| {
-                        let p0 = (s0[r * s0s + j] as i32) << post;
-                        let p1 = (s1[r * s1s + j] as i32) << post;
+                        let p0 = i32::from(s0[r * s0s + j]) << post;
+                        let p1 = i32::from(s1[r * s1s + j]) << post;
                         (p0 + p1 + (1 << post)) >> (1 + post)
                     });
                     out.fill(7);
@@ -1597,7 +1636,7 @@ mod tests {
             for shift in 0..=7 {
                 let round = (1 << shift) >> 1;
                 assert!(255 * neg + LIFT8 + round >= 0, "{f:?}");
-                assert!(255 * pos + LIFT8 + round <= u16::MAX as i32, "{f:?}");
+                assert!(255 * pos + LIFT8 + round <= i32::from(u16::MAX), "{f:?}");
                 assert_eq!(LIFT8 % (1 << shift), 0);
             }
         }
@@ -1612,7 +1651,7 @@ mod tests {
                 assert!(matches!(t.len, 2 | 4 | 6 | 8) && t.first + t.len <= 8);
                 let mut back = [0i32; 8];
                 for (k, &v) in t.taps().iter().enumerate() {
-                    back[t.first + k] = v as i32;
+                    back[t.first + k] = i32::from(v);
                 }
                 assert_eq!(&back, f);
                 // And the table has it.
@@ -1674,7 +1713,8 @@ mod tests {
                                 );
                                 for (o, &v) in want[r * w..][..w].iter_mut().zip(&line) {
                                     assert!(
-                                        (i16::MIN as i32..=i16::MAX as i32).contains(&(v - bias))
+                                        (i32::from(i16::MIN)..=i32::from(i16::MAX))
+                                            .contains(&(v - bias))
                                     );
                                     *o = (v - bias) as i16;
                                 }
@@ -1796,13 +1836,14 @@ mod tests {
                             for r in 0..h {
                                 for t in 0..8 {
                                     for c in 0..w {
-                                        wide[t * w + c] = inter[(r + t) * stride + c] as i32;
+                                        wide[t * w + c] = i32::from(inter[(r + t) * stride + c]);
                                     }
                                 }
                                 filter_col_scalar(&wide, 0, w, f, round1, &mut line);
                                 for (o, &v) in want[r * w..][..w].iter_mut().zip(&line) {
                                     assert!(
-                                        (i16::MIN as i32..=i16::MAX as i32).contains(&(v - bias))
+                                        (i32::from(i16::MIN)..=i32::from(i16::MAX))
+                                            .contains(&(v - bias))
                                     );
                                     *o = (v - bias) as i16;
                                 }
@@ -1940,12 +1981,18 @@ mod tests {
         use crate::tables::WARPED_FILTERS;
         for (bd, round0) in [(8u32, 3u32), (10, 3), (12, 5)] {
             let max = (1i32 << bd) - 1;
-            for f in WARPED_FILTERS.iter() {
+            for f in &WARPED_FILTERS {
                 let pos: i32 = f.iter().filter(|&&t| t > 0).sum();
                 let neg: i32 = f.iter().filter(|&&t| t < 0).sum();
                 let add = (1 << round0) >> 1;
-                assert!((max * pos + add) >> round0 <= i16::MAX as i32, "{bd} {f:?}");
-                assert!((max * neg + add) >> round0 >= i16::MIN as i32, "{bd} {f:?}");
+                assert!(
+                    (max * pos + add) >> round0 <= i32::from(i16::MAX),
+                    "{bd} {f:?}"
+                );
+                assert!(
+                    (max * neg + add) >> round0 >= i32::from(i16::MIN),
+                    "{bd} {f:?}"
+                );
             }
         }
     }
@@ -1972,7 +2019,7 @@ mod tests {
                     1 => 0,
                     _ => rnd(1 << bd) as u16,
                 });
-                let want: i32 = (0..8).map(|t| f[t] * samples[t] as i32).sum();
+                let want: i32 = (0..8).map(|t| f[t] * i32::from(samples[t])).sum();
                 assert_eq!(
                     dot8(&samples, &WARPED_FILTERS16[i]),
                     want,
@@ -1984,7 +2031,7 @@ mod tests {
                     1 => i16::MIN,
                     _ => rnd(1 << 16) as u16 as i16,
                 });
-                let want: i32 = (0..8).map(|t| f[t] * inter[t] as i32).sum();
+                let want: i32 = (0..8).map(|t| f[t] * i32::from(inter[t])).sum();
                 assert_eq!(dot8(&inter, &WARPED_FILTERS16[i]), want, "{f:?} {inter:?}");
                 assert_eq!(dot8_scalar(&inter, &WARPED_FILTERS16[i]), want);
             }
