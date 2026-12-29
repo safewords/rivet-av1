@@ -11,7 +11,11 @@
 
 use std::sync::OnceLock;
 
-use crate::consts::*;
+use crate::consts::{
+    ADST_FLIPADST, DCT_FLIPADST, FLIPADST_ADST, FLIPADST_DCT, FLIPADST_FLIPADST, H_FLIPADST,
+    TX_4X4, TX_4X8, TX_4X16, TX_8X4, TX_8X8, TX_8X16, TX_8X32, TX_16X4, TX_16X8, TX_16X16,
+    TX_16X32, TX_16X64, TX_32X8, TX_32X16, TX_32X32, TX_32X64, TX_64X32, TX_64X64, V_FLIPADST,
+};
 use crate::dsp::itx::{inverse_1d, kinds};
 use crate::tables::{TRANSFORM_ROW_SHIFT, TX_HEIGHT, TX_HEIGHT_LOG2, TX_WIDTH, TX_WIDTH_LOG2};
 
@@ -49,7 +53,10 @@ fn basis(kind: u8, log2n: u32) -> &'static Basis {
                         let mut t = [0i32; 64];
                         t[k] = A;
                         inverse_1d(kind, log2n, &mut t[..n]);
-                        let col: Vec<f64> = t[..n].iter().map(|&x| x as f64 / A as f64).collect();
+                        let col: Vec<f64> = t[..n]
+                            .iter()
+                            .map(|&x| f64::from(x) / f64::from(A))
+                            .collect();
                         let norm2: f64 = col.iter().map(|x| x * x).sum();
                         for i in 0..n {
                             f[i * n + k] = (col[i] / norm2) as f32;
@@ -63,7 +70,7 @@ fn basis(kind: u8, log2n: u32) -> &'static Basis {
                     for i in 0..half {
                         for k in 0..half {
                             let m = n - 1 - i;
-                            fe[i * half + k] = 0.5 * (f[i * n + 2 * k] + f[m * n + 2 * k]);
+                            fe[i * half + k] = f32::midpoint(f[i * n + 2 * k], f[m * n + 2 * k]);
                             fo[i * half + k] = 0.5 * (f[i * n + 2 * k + 1] - f[m * n + 2 * k + 1]);
                         }
                     }
@@ -117,7 +124,7 @@ pub(crate) fn coef_bound(tx_sz: usize, tx_type: usize) -> f64 {
     let br = basis(rk, TX_WIDTH_LOG2[tx_sz] as u32);
     let bc = basis(ck, TX_HEIGHT_LOG2[tx_sz] as u32);
     // Slack for the f32 arithmetic.
-    1.001 * br.max as f64 * bc.max as f64 / gain(tx_sz)
+    1.001 * f64::from(br.max) * f64::from(bc.max) / gain(tx_sz)
 }
 
 /// The 1D forward transform of `lanes` lines at once: input `i` of line
@@ -201,10 +208,10 @@ pub(crate) fn forward_2d(residual: &[i32], tx_sz: usize, tx_type: usize, out: &m
         let inv = 1.0 / gain(tx_sz);
         for k in 0..th {
             for j in 0..tw {
-                out[k * w + j] = sc.col[k * tw + j] as f64 * inv;
+                out[k * w + j] = f64::from(sc.col[k * tw + j]) * inv;
             }
         }
-    })
+    });
 }
 
 /// The dead-zone quantiser of the encoder: a coefficient `c` (as
@@ -260,7 +267,7 @@ pub(crate) fn forward_quantise(
         levels[0] = if v < 0.0 { -l } else { l };
         if eob <= 1 {
             // Nothing but the DC coefficient can be in the block.
-            eob = (l != 0) as usize;
+            eob = usize::from(l != 0);
         }
         eob
     })
@@ -298,7 +305,7 @@ fn quantise_row_scalar(
 ) -> usize {
     let mut eob = 0;
     for (((o, c), &v), &s) in lv.iter_mut().zip(oc.iter_mut()).zip(col).zip(is) {
-        let v = v as f64 * inv;
+        let v = f64::from(v) * inv;
         *c = v;
         let l = (v.abs() * q.ac_r + q.ac_round).floor().min(MAX_LEVEL) as i32;
         *o = if v < 0.0 { -l } else { l };
@@ -320,7 +327,13 @@ unsafe fn quantise_row_neon(
     oc: &mut [f64],
     is: &[u16],
 ) -> usize {
-    use std::arch::aarch64::*;
+    use std::arch::aarch64::{
+        float64x2_t, vabsq_f64, vaddq_f64, vaddq_u32, vandq_u32, vbslq_s32, vcltzq_f64,
+        vcombine_s32, vcombine_u32, vcvt_f64_f32, vcvt_high_f64_f32, vcvtq_s64_f64, vdupq_n_f64,
+        vdupq_n_u32, vget_low_f32, vld1_u16, vld1q_f32, vmaxq_u32, vmaxvq_u32, vminq_f64,
+        vmovl_u16, vmovn_s64, vmovn_u64, vmulq_f64, vnegq_s32, vrndmq_f64, vst1q_f64, vst1q_s32,
+        vtstq_s32,
+    };
     let n = col.len();
     assert!(lv.len() >= n && oc.len() >= n && is.len() >= n && n.is_multiple_of(4));
     let inv = vdupq_n_f64(inv);
@@ -419,7 +432,7 @@ fn transform(residual: &[i32], tx_sz: usize, tx_type: usize, sc: &mut Scratch) {
         unsafe { transform_avx2(residual, tx_sz, tx_type, sc) };
         return;
     }
-    forward_2d_body(residual, tx_sz, tx_type, sc)
+    forward_2d_body(residual, tx_sz, tx_type, sc);
 }
 
 /// [`transform`] compiled for AVX2: the same operations in the same
@@ -427,7 +440,7 @@ fn transform(residual: &[i32], tx_sz: usize, tx_type: usize, sc: &mut Scratch) {
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
 unsafe fn transform_avx2(residual: &[i32], tx_sz: usize, tx_type: usize, sc: &mut Scratch) {
-    forward_2d_body(residual, tx_sz, tx_type, sc)
+    forward_2d_body(residual, tx_sz, tx_type, sc);
 }
 
 /// The 1D forward transform of one line `x` (`b.n` inputs) into its first
@@ -532,7 +545,7 @@ fn forward_2d_body(residual: &[i32], tx_sz: usize, tx_type: usize, sc: &mut Scra
         TX_16X64 => sized::<16, 64>,
         _ => sized::<64, 16>,
     };
-    f(residual, tx_type, sc)
+    f(residual, tx_type, sc);
 }
 
 /// [`forward_2d_body`] for a `W` x `H` block.
@@ -661,6 +674,9 @@ fn flips(tx_type: usize) -> (bool, bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::consts::{
+        ADST_ADST, ADST_DCT, DCT_ADST, DCT_DCT, H_DCT, IDTX, TX_64X16, TX_SIZES_ALL, V_DCT,
+    };
 
     /// The lossless transform's levels, dequantised with quantiser index
     /// 0's step and through the decoder's inverse Walsh-Hadamard
@@ -674,7 +690,7 @@ mod tests {
             let max = (1i32 << bd) - 1;
             for n in 0..20000 {
                 let mut res = [0i32; 16];
-                for r in res.iter_mut() {
+                for r in &mut res {
                     seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
                     // Extremes, small values and everything between.
                     *r = match n % 3 {
@@ -735,7 +751,7 @@ mod tests {
         let inv = 1.0 / gain(tx_sz);
         for k in 0..th {
             for j in 0..tw {
-                out[k * w + j] = col[k * tw + j] as f64 * inv;
+                out[k * w + j] = f64::from(col[k * tw + j]) * inv;
             }
         }
     }
@@ -911,7 +927,7 @@ mod tests {
             let err: i64 = out
                 .iter()
                 .zip(&res)
-                .map(|(a, b)| ((a - b) as i64).abs())
+                .map(|(a, b)| i64::from(a - b).abs())
                 .max()
                 .unwrap();
             assert!(err <= 3, "tx {tx_sz}: max error {err}");
@@ -968,7 +984,7 @@ mod tests {
                         let (i, j) = (k / w, k % w);
                         let si = if flip_ud { h - 1 - i } else { i };
                         let sj = if flip_lr { w - 1 - j } else { j };
-                        ((out[si * w + sj] - res[k]) as i64).abs()
+                        i64::from(out[si * w + sj] - res[k]).abs()
                     })
                     .max()
                     .unwrap();

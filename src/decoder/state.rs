@@ -89,7 +89,7 @@ const POOL_PLANES: usize = 3 * 4;
 impl Pool {
     /// A plane of `w` by `h` samples, each `fill`: a new allocation (see
     /// above).
-    pub(crate) fn plane(&self, w: usize, h: usize, fill: u16) -> PlaneBuf {
+    pub(crate) fn plane(w: usize, h: usize, fill: u16) -> PlaneBuf {
         let data = vec![fill; w * h];
         PlaneBuf {
             data: data.into(),
@@ -133,7 +133,7 @@ impl Pool {
                 w,
                 h,
             },
-            None => self.plane(w, h, 0),
+            None => Self::plane(w, h, 0),
         }
     }
 
@@ -175,6 +175,14 @@ pub(crate) type Mv = [i32; 2];
 /// The mode info of one 4x4 luma block, as the decoding process stores it
 /// for the whole frame (5.11.5 and the arrays it writes).
 #[derive(Clone, Copy, Debug, Default)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "the specification's flags, each by its own name"
+)]
+#[allow(
+    clippy::struct_field_names,
+    reason = "`mi_size` is the specification's `MiSize`"
+)]
 pub(crate) struct Mi {
     pub(crate) mi_size: u8,
     pub(crate) y_mode: u8,

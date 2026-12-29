@@ -1,8 +1,8 @@
-//! The Argon conformance streams (AOMedia's "Argon Streams AV1", v2.1):
+//! The Argon conformance streams (`AOMedia`'s "Argon Streams AV1", v2.1):
 //! for every stream with a reference MD5, the MD5 of all output frames,
 //! concatenated as raw planar video, must match.
 //!
-//! The suite (7 GB, from the AOMedia "AV1 video decoder verification
+//! The suite (7 GB, from the `AOMedia` "AV1 video decoder verification
 //! tool" page) is not downloaded by the tests: set `ARGON_DIR` to its
 //! unpacked `argon_coveragetool_av1_base_and_extended_profiles_v2.1`
 //! directory. `ARGON_FILTER=substr` restricts the run to matching paths;
@@ -21,7 +21,7 @@
 //! decoder checks and that decoding does not need (frame ids, levels).
 //!
 //! The large-scale-tile directories (`*_large_scale_tile*`, tile list
-//! OBUs, 7.3) were made with AOMedia's `lightfield_tile_list_decoder
+//! OBUs, 7.3) were made with `AOMedia`'s `lightfield_tile_list_decoder
 //! input output N L`: the frames the first `N` temporal units show are the
 //! anchor frames, and each of the next `L` tile lists is decoded; its
 //! output, as that tool writes it, is each decoded tile on its own (as a
@@ -332,7 +332,7 @@ fn section5(tu: &[u8]) -> Vec<u8> {
                 leb(obu, &mut q);
             }
             out.push(h | 2);
-            out.extend_from_slice(&obu[1..1 + ext]);
+            out.extend_from_slice(&obu[1..=ext]);
             let mut size = obu.len() - q;
             loop {
                 let b = (size & 0x7f) as u8;
@@ -510,7 +510,7 @@ fn argon() {
     let mut results = results.into_inner().unwrap();
     results.sort_by(|a, b| a.0.cmp(&b.0));
     let mut report = String::new();
-    let mut by_dir: std::collections::BTreeMap<String, (usize, usize)> = Default::default();
+    let mut by_dir = std::collections::BTreeMap::<String, (usize, usize)>::new();
     for (name, r) in &results {
         let dir = name.split('/').next().unwrap().to_string()
             + if name.contains("/layers/") {
@@ -679,5 +679,5 @@ fn argon_error_streams() {
         ERROR_STREAMS.len() - failed.len(),
         ERROR_STREAMS.len()
     );
-    assert!(failed.is_empty());
+    assert_eq!(failed, Vec::<String>::new());
 }

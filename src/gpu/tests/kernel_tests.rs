@@ -52,7 +52,7 @@ fn more_filters(f: &mut FrameCtx, r: &mut Rng, case: usize) {
         } else {
             (f.ssx as u32, f.ssy as u32)
         };
-        let size = (64 >> r.rnd(1 + sx.min(sy) as u64)) << r.rnd(3);
+        let size = (64 >> r.rnd(1 + u64::from(sx.min(sy)))) << r.rnd(3);
         f.hdr.frame_restoration_type[p] = RESTORE_SWITCHABLE;
         f.hdr.loop_restoration_size[p] = size;
         let units = |n: i32| ((n as usize + (size >> 1)) / size).max(1);
@@ -120,6 +120,12 @@ fn filters_match_on_random_frames() {
 /// the largest there are, at every bit depth.
 #[test]
 fn transforms_match_on_random_coefficients() {
+    unsafe fn rows(p: *const u8, i: u32) {
+        unsafe { av1_tx_rows(&*p.cast(), i) }
+    }
+    unsafe fn columns(p: *const u8, i: u32) {
+        unsafe { av1_tx_columns(&*p.cast(), i) }
+    }
     use crate::tables::{TX_HEIGHT_LOG2, TX_WIDTH_LOG2};
     let mut r = Rng(0x0bad_cafe_1234_5678);
     let mut dev = HostDevice::new(1);
@@ -141,12 +147,6 @@ fn transforms_match_on_random_coefficients() {
     p.column_items = items.ptr as *const Piece;
     p.coefs = coefs.ptr as *const i32;
     p.residual = residual.ptr as *mut i32;
-    unsafe fn rows(p: *const u8, i: u32) {
-        unsafe { av1_tx_rows(&*p.cast(), i) }
-    }
-    unsafe fn columns(p: *const u8, i: u32) {
-        unsafe { av1_tx_columns(&*p.cast(), i) }
-    }
     for case in 0..6000 {
         let bd = [8, 10, 12][case % 3];
         let tx_sz = case % 19;
@@ -172,7 +172,7 @@ fn transforms_match_on_random_coefficients() {
         for i in 0..nrows {
             for j in 0..cols {
                 let v = if dense || r.rnd(8) == 0 {
-                    (r.signed(top) as i64).clamp(-top, top - 1) as i32
+                    i64::from(r.signed(top)).clamp(-top, top - 1) as i32
                 } else {
                     0
                 };
@@ -191,7 +191,7 @@ fn transforms_match_on_random_coefficients() {
             tx_type: tx_type as u8,
             rows: nrows as u8,
             cols: cols as u8,
-            lossless: lossless as u8,
+            lossless: u8::from(lossless),
             ..Default::default()
         };
         p.bit_depth = bd as u32;

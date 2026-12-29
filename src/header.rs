@@ -4,13 +4,30 @@
 use std::sync::Arc;
 
 use crate::bits::BitReader;
-use crate::consts::*;
+use crate::consts::{
+    AFFINE, ALTREF_FRAME, ALTREF2_FRAME, BWDREF_FRAME, GM_ABS_ALPHA_BITS, GM_ABS_TRANS_BITS,
+    GM_ABS_TRANS_ONLY_BITS, GM_ALPHA_PREC_BITS, GM_TRANS_ONLY_PREC_BITS, GM_TRANS_PREC_BITS,
+    GOLDEN_FRAME, IDENTITY, INTER_FRAME, INTRA_ONLY_FRAME, KEY_FRAME, LAST_FRAME, MAX_SEGMENTS,
+    MAX_TILE_AREA, MAX_TILE_COLS, MAX_TILE_ROWS, MAX_TILE_WIDTH, NUM_REF_FRAMES, ONLY_4X4,
+    PRIMARY_REF_NONE, REFS_PER_FRAME, RESTORATION_TILESIZE_MAX, RESTORE_NONE, ROTZOOM,
+    SEG_LVL_ALT_Q, SEG_LVL_MAX, SEG_LVL_REF_FRAME, SELECT_INTEGER_MV, SELECT_SCREEN_CONTENT_TOOLS,
+    SUPERRES_DENOM_BITS, SUPERRES_DENOM_MIN, SUPERRES_NUM, SWITCH_FRAME, SWITCHABLE,
+    TOTAL_REFS_PER_FRAME, TRANSLATION, TX_MODE_LARGEST, TX_MODE_SELECT, WARPEDMODEL_PREC_BITS,
+    clip3,
+};
 use crate::obu::SequenceHeader;
-use crate::tables::*;
+use crate::tables::{
+    REF_FRAME_LIST, REMAP_LR_TYPE, SEGMENTATION_FEATURE_BITS, SEGMENTATION_FEATURE_MAX,
+    SEGMENTATION_FEATURE_SIGNED,
+};
 use crate::{Error, Result};
 
 /// Film grain parameters (5.9.30, 6.8.20).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "the specification's flags, each by its own name"
+)]
 pub(crate) struct FilmGrainParams {
     pub(crate) apply_grain: bool,
     pub(crate) grain_seed: u32,
@@ -67,11 +84,11 @@ pub(crate) struct RefState {
     pub(crate) valid: [bool; 8],
     pub(crate) order_hint: [u32; 8],
     pub(crate) slots: [Option<Arc<RefHeaderState>>; 8],
-    /// `current_frame_id` of the previous frame (PrevFrameID).
+    /// `current_frame_id` of the previous frame (`PrevFrameID`).
     pub(crate) current_frame_id: u32,
     /// Whether a frame has set `current_frame_id` since the decoder began:
     /// Annex C (C.5) has the first frame's not compared with an
-    /// uninitialised PrevFrameID.
+    /// uninitialised `PrevFrameID`.
     pub(crate) frame_id_seen: bool,
 }
 
@@ -90,6 +107,10 @@ pub(crate) struct TileInfo {
 
 /// `uncompressed_header()`.
 #[derive(Debug, Clone, Default)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "the specification's flags, each by its own name"
+)]
 pub(crate) struct FrameHeader {
     pub(crate) temporal_id: u32,
     pub(crate) spatial_id: u32,
@@ -104,7 +125,7 @@ pub(crate) struct FrameHeader {
     pub(crate) allow_screen_content_tools: bool,
     pub(crate) force_integer_mv: bool,
     pub(crate) current_frame_id: u32,
-    /// PrevFrameID when `current_frame_id` was read, if a frame had set it
+    /// `PrevFrameID` when `current_frame_id` was read, if a frame had set it
     /// before (for the conformance checks of `current_frame_id`).
     pub(crate) prev_frame_id: Option<u32>,
     /// `display_frame_id` of a `show_existing_frame` header, and
@@ -128,7 +149,7 @@ pub(crate) struct FrameHeader {
     pub(crate) interpolation_filter: u32,
     pub(crate) is_motion_mode_switchable: bool,
     pub(crate) use_ref_frame_mvs: bool,
-    /// `OrderHints[ ref ]`, indexed by reference frame (LAST_FRAME..).
+    /// `OrderHints[ ref ]`, indexed by reference frame (`LAST_FRAME`..).
     pub(crate) order_hints: [u32; 8],
     pub(crate) ref_frame_sign_bias: [bool; 8],
     pub(crate) disable_frame_end_update_cdf: bool,
@@ -208,7 +229,7 @@ pub(crate) fn get_relative_dist(seq: &SequenceHeader, a: u32, b: u32) -> i32 {
 
 fn default_gm() -> [[i32; 6]; 8] {
     let mut g = [[0i32; 6]; 8];
-    for r in g.iter_mut() {
+    for r in &mut g {
         r[2] = 1 << WARPEDMODEL_PREC_BITS;
         r[5] = 1 << WARPEDMODEL_PREC_BITS;
     }
@@ -366,12 +387,12 @@ impl Parser<'_, '_> {
             self.h.current_frame_id = self.r.f(id_len)?;
             // mark_ref_frames( idLen )
             let diff_len = seq.delta_frame_id_length_minus_2 + 2;
-            let cur = self.h.current_frame_id as i64;
+            let cur = i64::from(self.h.current_frame_id);
             for i in 0..NUM_REF_FRAMES {
                 let Some(slot) = &self.st.slots[i] else {
                     continue;
                 };
-                let rid = slot.frame_id as i64;
+                let rid = i64::from(slot.frame_id);
                 if cur > (1i64 << diff_len) {
                     if rid > cur || rid < cur - (1i64 << diff_len) {
                         self.st.valid[i] = false;
@@ -460,8 +481,8 @@ impl Parser<'_, '_> {
                 if seq.frame_id_numbers_present {
                     let delta_frame_id = self.r.f(seq.delta_frame_id_length_minus_2 + 2)? + 1;
                     let ids = 1u64 << id_len;
-                    self.h.expected_frame_id[i] = ((self.h.current_frame_id as u64 + ids
-                        - delta_frame_id as u64)
+                    self.h.expected_frame_id[i] = ((u64::from(self.h.current_frame_id) + ids
+                        - u64::from(delta_frame_id))
                         % ids) as u32;
                 }
             }
@@ -658,7 +679,7 @@ impl Parser<'_, '_> {
             }
         }
         // The rest: latest forward, in Ref_Frame_List order.
-        for &rf in REF_FRAME_LIST.iter() {
+        for &rf in &REF_FRAME_LIST {
             let k = rf - LAST_FRAME as usize;
             if idx[k] < 0 {
                 let mut r = -1i32;
@@ -728,12 +749,12 @@ impl Parser<'_, '_> {
                 break;
             }
         }
-        if !found {
-            self.frame_size()?;
-            self.render_size()?;
-        } else {
+        if found {
             self.superres_params()?;
             self.compute_image_size();
+        } else {
+            self.frame_size()?;
+            self.render_size()?;
         }
         Ok(())
     }
@@ -897,10 +918,10 @@ impl Parser<'_, '_> {
         if self.h.using_qmatrix {
             self.h.qm_y = self.r.f(4)?;
             self.h.qm_u = self.r.f(4)?;
-            self.h.qm_v = if !c.separate_uv_delta_q {
-                self.h.qm_u
-            } else {
+            self.h.qm_v = if c.separate_uv_delta_q {
                 self.r.f(4)?
+            } else {
+                self.h.qm_u
             };
         }
         Ok(())
@@ -1150,6 +1171,10 @@ impl Parser<'_, '_> {
             return Ok(());
         }
         for rf in LAST_FRAME as usize..=ALTREF_FRAME as usize {
+            #[allow(
+                clippy::same_functions_in_if_condition,
+                reason = "each call reads the next bit"
+            )]
             let ty = if self.r.flag()? {
                 if self.r.flag()? {
                     ROTZOOM
@@ -1186,7 +1211,7 @@ impl Parser<'_, '_> {
         let mut prec_bits = GM_ALPHA_PREC_BITS;
         if idx < 2 {
             if ty == TRANSLATION {
-                let hp = !self.h.allow_high_precision_mv as u32;
+                let hp = u32::from(!self.h.allow_high_precision_mv);
                 abs_bits = GM_ABS_TRANS_ONLY_BITS - hp;
                 prec_bits = GM_TRANS_ONLY_PREC_BITS - hp;
             } else {

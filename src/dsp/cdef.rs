@@ -12,6 +12,10 @@ pub(crate) const WS: usize = 12;
 
 /// The taps of one block's filter.
 #[derive(Clone, Copy, Debug)]
+#[allow(
+    clippy::struct_field_names,
+    reason = "the primary taps and the secondary ones, as strengths and offsets"
+)]
 pub(crate) struct Taps {
     pub(crate) pri_str: i32,
     pub(crate) sec_str: i32,
@@ -49,7 +53,7 @@ pub(crate) fn filter(win: &[i32; WS * WS], w: usize, h: usize, t: &Taps, res: &m
         return;
     }
     #[allow(unreachable_code)]
-    filter_scalar(win, w, h, t, res)
+    filter_scalar(win, w, h, t, res);
 }
 
 #[inline(always)]
@@ -91,7 +95,7 @@ pub(crate) fn filter_scalar(
                     }
                 }
             }
-            let v = x + ((8 + sum - (sum < 0) as i32) >> 4);
+            let v = x + ((8 + sum - i32::from(sum < 0)) >> 4);
             res[i * w + j] = v.clamp(min, max) as u16;
         }
     }
@@ -131,7 +135,7 @@ pub(crate) fn filter_plane(
         unsafe { filter_plane_neon(src, stride, pos, w, h, t, res) };
         return;
     }
-    filter_plane_scalar(src, stride, pos, w, h, t, res)
+    filter_plane_scalar(src, stride, pos, w, h, t, res);
 }
 
 /// Whether [`filter_plane`] is the faster way to filter a block that has
@@ -162,7 +166,11 @@ unsafe fn filter_plane_neon(
     t: &Taps,
     res: &mut [u16; 64],
 ) {
-    use std::arch::aarch64::*;
+    use std::arch::aarch64::{
+        int16x8_t, vabsq_s16, vaddq_s16, vcombine_u16, vdupq_n_s16, veorq_s16, vget_low_u16,
+        vld1_u16, vld1q_u16, vmaxq_s16, vminq_s16, vmlaq_n_s16, vreinterpretq_s16_u16,
+        vreinterpretq_u16_s16, vshlq_u16, vshrq_n_s16, vst1_u16, vst1q_u16, vsubq_s16,
+    };
     assert!((w == 8 || w == 4) && h <= 8 && pos >= 2 * stride + 2);
     assert!(pos + (h + 1) * stride + w + 2 <= src.len());
     let sp = src.as_ptr();
@@ -250,14 +258,14 @@ pub(crate) fn filter_plane_scalar(
     for i in 0..h {
         for j in 0..w {
             let ci = (pos + i * stride + j) as isize;
-            let x = src[ci as usize] as i32;
+            let x = i32::from(src[ci as usize]);
             let mut sum = 0i32;
             let mut max = x;
             let mut min = x;
             if t.pri_str != 0 {
                 for k in 0..2 {
                     for sign in [-1isize, 1] {
-                        let p = src[(ci + sign * t.pri_off[k]) as usize] as i32;
+                        let p = i32::from(src[(ci + sign * t.pri_off[k]) as usize]);
                         sum += t.pri_taps[k] * constrain(p - x, t.pri_str, t.pri_adj);
                         max = max.max(p);
                         min = min.min(p);
@@ -268,7 +276,7 @@ pub(crate) fn filter_plane_scalar(
                 for k in 0..2 {
                     for sign in [-1isize, 1] {
                         for so in t.sec_off[k] {
-                            let s = src[(ci + sign * so) as usize] as i32;
+                            let s = i32::from(src[(ci + sign * so) as usize]);
                             sum += t.sec_taps[k] * constrain(s - x, t.sec_str, t.sec_adj);
                             max = max.max(s);
                             min = min.min(s);
@@ -276,7 +284,7 @@ pub(crate) fn filter_plane_scalar(
                     }
                 }
             }
-            let v = x + ((8 + sum - (sum < 0) as i32) >> 4);
+            let v = x + ((8 + sum - i32::from(sum < 0)) >> 4);
             res[i * w + j] = v.clamp(min, max) as u16;
         }
     }
@@ -371,8 +379,22 @@ fn filter_plane_simd128(
 
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
+#[allow(
+    clippy::cast_ptr_alignment,
+    reason = "the loads and stores are the ones for any alignment"
+)]
 unsafe fn filter_avx2(win: &[i32; WS * WS], w: usize, h: usize, t: &Taps, res: &mut [u16; 64]) {
-    use std::arch::x86_64::*;
+    use std::arch::x86_64::{
+        __m128i, __m256i, _mm_abs_epi32, _mm_add_epi32, _mm_andnot_si128, _mm_blendv_epi8,
+        _mm_cmpeq_epi32, _mm_cmpgt_epi32, _mm_cvtsi32_si128, _mm_loadu_si128, _mm_max_epi32,
+        _mm_min_epi32, _mm_mullo_epi32, _mm_packus_epi32, _mm_set1_epi32, _mm_setzero_si128,
+        _mm_sign_epi32, _mm_srai_epi32, _mm_srl_epi32, _mm_storel_epi64, _mm_storeu_si128,
+        _mm_sub_epi32, _mm256_abs_epi32, _mm256_add_epi32, _mm256_andnot_si256, _mm256_blendv_epi8,
+        _mm256_castsi256_si128, _mm256_cmpeq_epi32, _mm256_cmpgt_epi32, _mm256_extracti128_si256,
+        _mm256_loadu_si256, _mm256_max_epi32, _mm256_min_epi32, _mm256_mullo_epi32,
+        _mm256_set1_epi32, _mm256_setzero_si256, _mm256_sign_epi32, _mm256_srai_epi32,
+        _mm256_srl_epi32, _mm256_sub_epi32,
+    };
     if w != 8 && w != 4 {
         return filter_scalar(win, w, h, t, res);
     }
@@ -392,12 +414,12 @@ unsafe fn filter_avx2(win: &[i32; WS * WS], w: usize, h: usize, t: &Taps, res: &
         if w == 8 {
             // SAFETY (all loads): every offset stays inside the 12x12
             // window (taps reach at most 2 rows / columns out).
-            let x = unsafe { _mm256_loadu_si256(p.offset(base) as *const __m256i) };
+            let x = unsafe { _mm256_loadu_si256(p.offset(base).cast::<__m256i>()) };
             let mut sum = zero8;
             let mut mx = x;
             let mut mn = x;
             let mut tap = |off: isize, str8: __m256i, adj: __m128i, k: i32| {
-                let v = unsafe { _mm256_loadu_si256(p.offset(base + off) as *const __m256i) };
+                let v = unsafe { _mm256_loadu_si256(p.offset(base + off).cast::<__m256i>()) };
                 let invalid = _mm256_cmpeq_epi32(v, na8);
                 let d = _mm256_sub_epi32(v, x);
                 let ad = _mm256_abs_epi32(d);
@@ -428,14 +450,14 @@ unsafe fn filter_avx2(win: &[i32; WS * WS], w: usize, h: usize, t: &Taps, res: &
             let hi = _mm256_extracti128_si256(v, 1);
             let packed = _mm_packus_epi32(lo, hi);
             // SAFETY: row i of 8 within the 64-sample result.
-            unsafe { _mm_storeu_si128(res.as_mut_ptr().add(i * 8) as *mut __m128i, packed) };
+            unsafe { _mm_storeu_si128(res.as_mut_ptr().add(i * 8).cast::<__m128i>(), packed) };
         } else {
-            let x = unsafe { _mm_loadu_si128(p.offset(base) as *const __m128i) };
+            let x = unsafe { _mm_loadu_si128(p.offset(base).cast::<__m128i>()) };
             let mut sum = zero4;
             let mut mx = x;
             let mut mn = x;
             let mut tap = |off: isize, str4: __m128i, adj: __m128i, k: i32| {
-                let v = unsafe { _mm_loadu_si128(p.offset(base + off) as *const __m128i) };
+                let v = unsafe { _mm_loadu_si128(p.offset(base + off).cast::<__m128i>()) };
                 let invalid = _mm_cmpeq_epi32(v, na4);
                 let d = _mm_sub_epi32(v, x);
                 let ad = _mm_abs_epi32(d);
@@ -460,7 +482,7 @@ unsafe fn filter_avx2(win: &[i32; WS * WS], w: usize, h: usize, t: &Taps, res: &
             let v = _mm_max_epi32(_mm_min_epi32(v, mx), mn);
             let packed = _mm_packus_epi32(v, v);
             // SAFETY: row i of 4 within the 64-sample result.
-            unsafe { _mm_storel_epi64(res.as_mut_ptr().add(i * 4) as *mut __m128i, packed) };
+            unsafe { _mm_storel_epi64(res.as_mut_ptr().add(i * 4).cast::<__m128i>(), packed) };
         }
     }
 }
@@ -468,7 +490,11 @@ unsafe fn filter_avx2(win: &[i32; WS * WS], w: usize, h: usize, t: &Taps, res: &
 #[cfg(target_arch = "aarch64")]
 #[target_feature(enable = "neon")]
 unsafe fn filter_neon(win: &[i32; WS * WS], w: usize, h: usize, t: &Taps, res: &mut [u16; 64]) {
-    use std::arch::aarch64::*;
+    use std::arch::aarch64::{
+        int32x4_t, vabsq_s32, vaddq_s32, vbslq_s32, vceqq_s32, vcltq_s32, vdupq_n_s32, vld1q_s32,
+        vmaxq_s32, vminq_s32, vmlaq_s32, vnegq_s32, vqmovun_s32, vreinterpretq_s32_u32,
+        vreinterpretq_u32_s32, vshlq_u32, vshrq_n_s32, vst1_u16, vsubq_s32,
+    };
     if w != 8 && w != 4 {
         return filter_scalar(win, w, h, t, res);
     }
@@ -603,7 +629,7 @@ mod tests {
             let bd = if case % 2 == 0 { 8 } else { 10 };
             let mut win = [0i32; WS * WS];
             let base = rnd(1 << bd) as i32;
-            for v in win.iter_mut() {
+            for v in &mut win {
                 *v = (base + rnd(64) as i32 - 32).clamp(0, (1 << bd) - 1);
                 if rnd(9) == 0 {
                     *v = rnd(1 << bd) as i32;

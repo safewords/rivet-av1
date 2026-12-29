@@ -29,18 +29,26 @@
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use crate::consts::*;
+use crate::consts::{
+    BR_CDF_SIZE, COEFF_BASE_RANGE, NUM_BASE_LEVELS, TX_16X32, TX_16X64, TX_32X16, TX_32X32,
+    TX_32X64, TX_64X16, TX_64X32, TX_64X64, TX_CLASS_2D, TX_SIZES_ALL, clip3,
+};
 use crate::decoder::residual::{
     coeff_base_ctx_of, coeff_base_eob_ctx, coeff_br_ctx_of, get_tx_class, scan_for,
 };
 use crate::decoder::tile::TileDecoder;
 use crate::symbol::Coder;
-use crate::tables::*;
+use crate::tables::{
+    AC_QLOOKUP, ADJUSTED_TX_SIZE, DC_QLOOKUP, MAG_REF_OFFSET_WITH_TX_CLASS, SIG_REF_DIFF_OFFSET,
+    TX_HEIGHT, TX_HEIGHT_LOG2, TX_SIZE_SQR, TX_SIZE_SQR_UP, TX_WIDTH, TX_WIDTH_LOG2,
+};
 
 /// The sum of squares of the residual the inverse transform makes of a
 /// coefficient of 1 (in `Dequant`), for each transform size and type:
 /// measured once, on large impulses, over the first few positions.
 pub(crate) fn energy(tx_sz: usize, tx_type: usize) -> f64 {
+    /// The impulses' size.
+    const A: i32 = 1024;
     static CACHE: OnceLock<Vec<AtomicU64>> = OnceLock::new();
     let cache = CACHE.get_or_init(|| (0..TX_SIZES_ALL * 16).map(|_| AtomicU64::new(0)).collect());
     let slot = &cache[tx_sz * 16 + tx_type];
@@ -50,7 +58,6 @@ pub(crate) fn energy(tx_sz: usize, tx_type: usize) -> f64 {
     }
     let w = TX_WIDTH[tx_sz];
     let h = TX_HEIGHT[tx_sz];
-    const A: i32 = 1024;
     let mut dq = vec![0i32; 64 * 64];
     let mut rec = vec![0i32; w * h];
     let mut sum = 0f64;
@@ -60,11 +67,14 @@ pub(crate) fn energy(tx_sz: usize, tx_type: usize) -> f64 {
             dq.fill(0);
             dq[i * 64 + j] = A;
             crate::dsp::itx::inverse_transform_2d(&dq, tx_sz, tx_type, false, 8, &mut rec);
-            sum += rec.iter().map(|&r| (r as f64) * (r as f64)).sum::<f64>();
+            sum += rec
+                .iter()
+                .map(|&r| f64::from(r) * f64::from(r))
+                .sum::<f64>();
             n += 1;
         }
     }
-    let e = sum / n as f64 / (A as f64 * A as f64);
+    let e = sum / f64::from(n) / (f64::from(A) * f64::from(A));
     slot.store(e.to_bits(), Ordering::Relaxed);
     e
 }
@@ -123,8 +133,8 @@ impl TileDecoder<'_, '_> {
             _ => (self.f.hdr.delta_q_v_dc, self.f.hdr.delta_q_v_ac),
         };
         let q = self.qindex();
-        let dc_q = DC_QLOOKUP[bdi][clip3(0, 255, q + dc_delta) as usize] as f64;
-        let ac_q = AC_QLOOKUP[bdi][clip3(0, 255, q + ac_delta) as usize] as f64;
+        let dc_q = f64::from(DC_QLOOKUP[bdi][clip3(0, 255, q + dc_delta) as usize]);
+        let ac_q = f64::from(AC_QLOOKUP[bdi][clip3(0, 255, q + ac_delta) as usize]);
         let denom = match tx_sz {
             TX_32X32 | TX_16X32 | TX_32X16 | TX_16X64 | TX_64X16 => 2.0,
             TX_64X64 | TX_32X64 | TX_64X32 => 4.0,
@@ -137,10 +147,10 @@ impl TileDecoder<'_, '_> {
         let height = TX_HEIGHT[adj];
         let tx_class = get_tx_class(tx_type);
         let scan = scan_for(tx_sz, tx_type);
-        let ptype = (plane > 0) as usize;
+        let ptype = usize::from(plane > 0);
         let tx_sz_ctx = (TX_SIZE_SQR[tx_sz] + TX_SIZE_SQR_UP[tx_sz] + 1) >> 1;
         let eob_multisize = TX_WIDTH_LOG2[tx_sz].min(5) + TX_HEIGHT_LOG2[tx_sz].min(5) - 4;
-        let ectx = (tx_class != TX_CLASS_2D) as usize;
+        let ectx = usize::from(tx_class != TX_CLASS_2D);
         let (x4, y4) = (x >> 2, y >> 2);
         let (w4, h4) = (TX_WIDTH[tx_sz] >> 2, TX_HEIGHT[tx_sz] >> 2);
         let skip_ctx = self.all_zero_ctx(plane, tx_sz, x4, y4, w4, h4);
@@ -155,7 +165,7 @@ impl TileDecoder<'_, '_> {
         let eob_cdfs = &cdf.coeff_base_eob[tx_sz_ctx][ptype];
         let br_cdfs = &cdf.coeff_br[tx_sz_ctx.min(TX_32X32)][ptype];
         let dc_sign_cdf = &cdf.dc_sign[ptype][dc_sign_ctx];
-        let dc_negative = (e.fc[0] < 0.0) as usize;
+        let dc_negative = usize::from(e.fc[0] < 0.0);
 
         // The coefficients up to the dead-zone end of block, in scan
         // order: each one's magnitude in levels, and the squared error of a
@@ -245,14 +255,14 @@ impl TileDecoder<'_, '_> {
             let m: u32 = near.iter().map(|&o| lv[lp + o].min(3)).sum();
             let base = &base_cdfs[coeff_base_ctx_of(tx_sz, tx_class, row, col, m)];
             let v = mag[c];
-            let hi = (v + 0.5).floor().min(((1 << 20) - 1) as f64) as u32;
+            let hi = (v + 0.5).floor().min(f64::from((1 << 20) - 1)) as u32;
             let dist = |l: u32| {
-                let d = v - l as f64;
+                let d = v - f64::from(l);
                 d * d * unit[c]
             };
             let is_last = c + 1 == last0;
             if hi == 0 {
-                cost[c] = dist(0) + lambda * Coder::cost(base, 0) as f64;
+                cost[c] = dist(0) + lambda * f64::from(Coder::cost(base, 0));
                 as_last[c] = 0.0;
                 continue;
             }
@@ -275,7 +285,7 @@ impl TileDecoder<'_, '_> {
                 if is_last {
                     r = r - Coder::cost(base, l.min(3) as usize) + eob_base_rate(l, c);
                 }
-                let j = dist(l) + lambda * r as f64;
+                let j = dist(l) + lambda * f64::from(r);
                 if j < best.0 {
                     best = (j, l);
                 }
@@ -287,7 +297,9 @@ impl TileDecoder<'_, '_> {
             lv[lp] = l;
             cost[c] = best.0;
             as_last[c] = if l > 0 && !is_last {
-                lambda * (eob_base_rate(l, c) as f64 - Coder::cost(base, l.min(3) as usize) as f64)
+                lambda
+                    * (f64::from(eob_base_rate(l, c))
+                        - f64::from(Coder::cost(base, l.min(3) as usize)))
             } else {
                 0.0
             };
@@ -312,8 +324,11 @@ impl TileDecoder<'_, '_> {
         // All dropped: the distortion of every coefficient left at zero
         // (but those past `last0`, which every choice leaves at zero).
         let mut dropped: f64 = (0..last0).map(|c| mag[c] * mag[c] * unit[c]).sum();
-        let mut best = (dropped + lambda * Coder::cost(skip_cdf, 1) as f64, 0usize);
-        let coded = lambda * Coder::cost(skip_cdf, 0) as f64;
+        let mut best = (
+            dropped + lambda * f64::from(Coder::cost(skip_cdf, 1)),
+            0usize,
+        );
+        let coded = lambda * f64::from(Coder::cost(skip_cdf, 0));
         let mut kept = 0f64;
         for c in 0..last0 {
             dropped -= mag[c] * mag[c] * unit[c];
@@ -322,7 +337,7 @@ impl TileDecoder<'_, '_> {
             if lv[(pos >> bwl) * ls + (pos & (tw - 1))] == 0 {
                 continue;
             }
-            let j = kept + as_last[c] + dropped + coded + lambda * eob_rate(c + 1) as f64;
+            let j = kept + as_last[c] + dropped + coded + lambda * f64::from(eob_rate(c + 1));
             if j < best.0 {
                 best = (j, c + 1);
             }
@@ -343,6 +358,9 @@ impl TileDecoder<'_, '_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::consts::{
+        ADST_ADST, ADST_DCT, DCT_DCT, IDTX, TX_4X4, TX_8X8, TX_8X32, TX_16X8, TX_16X16, TX_32X32,
+    };
     use crate::encoder::fwd::forward_2d;
 
     /// The sample-domain error of a block reconstructed from coarsened
@@ -388,7 +406,7 @@ mod tests {
             let sample_err: f64 = res
                 .iter()
                 .zip(&rec)
-                .map(|(&a, &b)| ((a - b) as f64).powi(2))
+                .map(|(&a, &b)| f64::from(a - b).powi(2))
                 .sum();
             let predicted = energy(tx_sz, tx_type) * coef_err;
             assert!(

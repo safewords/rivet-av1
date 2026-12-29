@@ -49,13 +49,13 @@ pub(crate) fn filter(v: &mut Edge, p: &Params) {
         unsafe { filter_avx2(v, p) };
         return;
     }
-    filter_lanes(v, p)
+    filter_lanes(v, p);
 }
 
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
 unsafe fn filter_avx2(v: &mut Edge, p: &Params) {
-    filter_lanes(v, p)
+    filter_lanes(v, p);
 }
 
 #[cfg(any(test, not(any(target_arch = "aarch64", target_arch = "wasm32"))))]
@@ -181,7 +181,7 @@ pub(crate) fn filter_lanes(v: &mut Edge, p: &Params) {
         } else {
             2
         };
-        let n2: isize = if log2_size == 3 && !p.chroma { 0 } else { 1 };
+        let n2: isize = isize::from(log2_size != 3 || p.chroma);
         let mut out = [[0i32; 4]; 12];
         for i in -n..n {
             let mut acc = [0i32; 4];
@@ -286,7 +286,7 @@ pub(crate) unsafe fn filter_unit(
         // <= i < reach: inside the plane by the assertion, and this call's
         // alone by the caller's guarantee.
         let at = |i: isize| unsafe { p.add(pos + lane * along).offset(i * step as isize) };
-        let get = |i: isize| unsafe { *at(i) as i32 };
+        let get = |i: isize| unsafe { i32::from(*at(i)) };
         let put = |i: isize, v: i32| unsafe { *at(i) = v as u16 };
         // The filter mask process (7.14.6.2), nearest samples first.
         let (p1, p0, q0, q1) = (get(-2), get(-1), get(0), get(1));
@@ -485,7 +485,7 @@ macro_rules! in_plane_kernels {
         #[inline]
         fn limits(k: &Pair) -> Limits {
             let sh = k.bit_depth - 8;
-            let of = |unit: usize, i: usize| (k.limits[unit][i] as i16) << sh;
+            let of = |unit: usize, i: usize| i16::from(k.limits[unit][i]) << sh;
             // No lane of a unit that is not filtered passes the mask: the
             // sum of differences `blimit` is compared with is never below 0.
             let blimit = |unit: usize| if k.on[unit] { of(unit, 1) } else { -1 };
@@ -967,7 +967,14 @@ mod simd128 {
 #[cfg(target_arch = "aarch64")]
 mod neon {
     use super::Pair;
-    use std::arch::aarch64::*;
+    use std::arch::aarch64::{
+        int16x8_t, vabdq_s16, vaddq_s16, vandq_s16, vbicq_s16, vbslq_s16, vcgtq_s16, vcleq_s16,
+        vcombine_s16, vdup_n_s16, vdupq_n_s16, vget_high_u16, vget_low_u16, vld1q_u16, vmaxq_s16,
+        vmaxvq_u16, vminq_s16, vminvq_u16, vorrq_s16, vreinterpretq_s16_s32, vreinterpretq_s16_s64,
+        vreinterpretq_s16_u16, vreinterpretq_s32_s16, vreinterpretq_s64_s16, vreinterpretq_u16_s16,
+        vshrq_n_s16, vshrq_n_u16, vst1_u16, vst1q_u16, vsubq_s16, vzip1q_s16, vzip1q_s32,
+        vzip1q_s64, vzip2q_s16, vzip2q_s32, vzip2q_s64,
+    };
 
     type V = int16x8_t;
 
@@ -1236,7 +1243,7 @@ mod tests {
             } else {
                 2
             };
-            let n2: isize = if log2_size == 3 && !p.chroma { 0 } else { 1 };
+            let n2: isize = isize::from(log2_size != 3 || p.chroma);
             let orig = *v;
             for i in -n..n {
                 let mut t = 0;
@@ -1304,6 +1311,8 @@ mod tests {
     /// a sample written that should not have been shows too.
     #[test]
     fn in_plane_kernels_match_the_process() {
+        const W: usize = 24;
+        const H: usize = 24;
         let mut seed = 0x6a09_e667_f3bc_c908u64;
         let mut rnd = |n: u64| {
             seed ^= seed << 13;
@@ -1311,8 +1320,6 @@ mod tests {
             seed ^= seed << 17;
             seed % n
         };
-        const W: usize = 24;
-        const H: usize = 24;
         let mut took = [0usize; 4];
         for case in 0..100000 {
             let bd = [8u32, 10, 12][case % 3];
@@ -1331,9 +1338,9 @@ mod tests {
             }
             let on = [[true, true], [true, false], [false, true]][rnd(3).min(rnd(3)) as usize];
             let params = limits.map(|[limit, blimit, thresh]| Params {
-                limit: limit as i32,
-                blimit: blimit as i32,
-                thresh: thresh as i32,
+                limit: i32::from(limit),
+                blimit: i32::from(blimit),
+                thresh: i32::from(thresh),
                 filter_size,
                 chroma,
                 bit_depth: bd,
@@ -1385,9 +1392,11 @@ mod tests {
                 }
                 for lane in 4 * unit..4 * unit + 4 {
                     let at = |k: usize| pos + lane * along + k * step - 7 * step;
-                    let mut one: [i32; 14] = std::array::from_fn(|k| plane[at(k)] as i32);
+                    let mut one: [i32; 14] = std::array::from_fn(|k| i32::from(plane[at(k)]));
                     reference(&mut one, &params[unit]);
-                    let changed = (0..14).filter(|&k| one[k] != plane[at(k)] as i32).count();
+                    let changed = (0..14)
+                        .filter(|&k| one[k] != i32::from(plane[at(k)]))
+                        .count();
                     took[changed.div_ceil(4)] += 1;
                     for (k, v) in one.into_iter().enumerate() {
                         want[at(k)] = v as u16;
@@ -1415,7 +1424,7 @@ mod tests {
                     let pos = pos + 4 * unit * along;
                     // SAFETY: the plane is `got`'s and nothing else has it.
                     unsafe {
-                        filter_unit(got.as_mut_ptr(), got.len(), pos, step, along, &params[unit])
+                        filter_unit(got.as_mut_ptr(), got.len(), pos, step, along, &params[unit]);
                     };
                 }
             }

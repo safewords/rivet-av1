@@ -33,7 +33,7 @@ impl av1::parallel::Runner for Switchable {
             for k in 1..n {
                 s.spawn(move || {
                     EXTRA_CALLS.fetch_add(1, Ordering::Relaxed);
-                    job(k)
+                    job(k);
                 });
             }
             job(0);
@@ -44,7 +44,7 @@ impl av1::parallel::Runner for Switchable {
         if !STARTS.load(Ordering::Relaxed) {
             return 0;
         }
-        let address = Arc::as_ptr(&job) as *const () as usize;
+        let address = Arc::as_ptr(&job).cast::<()>() as usize;
         let mut st = STARTED.lock().unwrap();
         if st.2 == 0 {
             // No call of an earlier job is left: this one is new.

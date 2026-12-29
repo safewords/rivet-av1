@@ -11,7 +11,17 @@
 //! candidates.
 
 use crate::Result;
-use crate::consts::*;
+use crate::consts::{
+    ADST_ADST, ADST_DCT, ADST_FLIPADST, BLOCK_8X8, BLOCK_32X32, BLOCK_64X64, D45_PRED, D67_PRED,
+    D113_PRED, D135_PRED, D157_PRED, D203_PRED, DC_PRED, DCT_ADST, DCT_DCT, DCT_FLIPADST, EIGHTTAP,
+    FLIPADST_ADST, FLIPADST_DCT, FLIPADST_FLIPADST, GLOBAL_GLOBALMV, GLOBALMV, H_ADST, H_DCT,
+    H_FLIPADST, H_PRED, IDTX, INTRA_FRAME, INTRABC_DELAY_SB64, LAST_FRAME, MAX_ANGLE_DELTA,
+    MI_SIZE, MI_SIZE_LOG2, NEAREST_NEARESTMV, NEARESTMV, NEARMV, NEW_NEWMV, NEWMV, NONE,
+    PAETH_PRED, PARTITION_NONE, PARTITION_SPLIT, SIMPLE, SMOOTH_H_PRED, SMOOTH_PRED, SMOOTH_V_PRED,
+    SWITCHABLE, TX_4X4, TX_16X16, TX_16X32, TX_16X64, TX_32X16, TX_32X32, TX_32X64, TX_64X16,
+    TX_64X32, TX_64X64, UV_CFL_PRED, V_ADST, V_DCT, V_FLIPADST, V_PRED, block_height, block_width,
+    clip3,
+};
 use crate::decoder::predict::block_inter_prediction;
 #[cfg(not(target_arch = "x86_64"))]
 use crate::decoder::predict::block_inter_prediction_i16;
@@ -22,7 +32,11 @@ use crate::encoder::Tools;
 use crate::encoder::fwd::{Quantiser, coef_bound, forward_quantise, forward_wht};
 use crate::encoder::rdo::{Decision, Rdo};
 use crate::symbol::Coder;
-use crate::tables::*;
+use crate::tables::{
+    AC_QLOOKUP, DC_QLOOKUP, INTRA_MODE_CONTEXT, MAX_TX_SIZE_RECT, MODE_TO_TXFM,
+    NUM_4X4_BLOCKS_HIGH, NUM_4X4_BLOCKS_WIDE, SIZE_GROUP, TX_HEIGHT, TX_HEIGHT_LOG2, TX_SIZE_SQR,
+    TX_SIZE_SQR_UP, TX_TYPE_IN_SET_INTRA, TX_WIDTH, TX_WIDTH_LOG2,
+};
 
 /// The encoder's per-frame state inside a tile.
 pub(crate) struct EncCtx {
@@ -132,20 +146,20 @@ impl TileDecoder<'_, '_> {
             b.mi_row as u64
                 | (b.mi_col as u64) << 16
                 | (b.mi_size as u64) << 32
-                | (b.has_chroma as u64) << 40
+                | u64::from(b.has_chroma) << 40
                 | (b.y_mode as u64 & 0xFF) << 48
-                | (m.ref_frame[0] as u8 as u64) << 56,
-            m.ref_frame[1] as u8 as u64
-                | (m.interp_filter[0] as u64) << 8
-                | (m.interp_filter[1] as u64) << 16
-                | (b.compound_type as u64 & 0xF) << 24
-                | (b.comp_group_idx as u64 & 0xF) << 28
-                | (b.compound_idx as u64 & 0xF) << 32
+                | u64::from(m.ref_frame[0] as u8) << 56,
+            u64::from(m.ref_frame[1] as u8)
+                | u64::from(m.interp_filter[0]) << 8
+                | u64::from(m.interp_filter[1]) << 16
+                | (u64::from(b.compound_type) & 0xF) << 24
+                | (u64::from(b.comp_group_idx) & 0xF) << 28
+                | (u64::from(b.compound_idx) & 0xF) << 32
                 | (b.mask_type as u64 & 0xF) << 36
                 | (b.wedge_index as u64 & 0xFF) << 40
                 | (b.wedge_sign as u64 & 0xFF) << 48,
-            m.mv[0][0] as u32 as u64 | (m.mv[0][1] as u32 as u64) << 32,
-            m.mv[1][0] as u32 as u64 | (m.mv[1][1] as u32 as u64) << 32,
+            u64::from(m.mv[0][0] as u32) | u64::from(m.mv[0][1] as u32) << 32,
+            u64::from(m.mv[1][0] as u32) | u64::from(m.mv[1][1] as u32) << 32,
         ];
         let h = (key[0] ^ key[1].rotate_left(17) ^ key[2].rotate_left(31) ^ key[3].rotate_left(47))
             .wrapping_mul(0x9E37_79B9_7F4A_7C15);
@@ -246,7 +260,7 @@ impl IbcHash {
 
     /// The table of a `w` x `h` luma plane `src` (row stride `stride`).
     pub(crate) fn new(src: &[u16], stride: usize, w: usize, h: usize) -> Self {
-        let mut map: std::collections::HashMap<u32, Vec<u32>> = Default::default();
+        let mut map: std::collections::HashMap<u32, Vec<u32>> = std::collections::HashMap::new();
         if w >= 8 && h >= 8 {
             let (cw, ch) = (w - 7, h - 7);
             let mut rows = vec![0u32; h * cw];
@@ -255,7 +269,7 @@ impl IbcHash {
                 for x in 0..cw {
                     let mut r = 0u32;
                     for &v in &row[x..x + 8] {
-                        r = r.wrapping_mul(0x0100_0193).wrapping_add(v as u32 + 1);
+                        r = r.wrapping_mul(0x0100_0193).wrapping_add(u32::from(v) + 1);
                     }
                     rows[y * cw + x] = r;
                 }
@@ -276,7 +290,7 @@ impl IbcHash {
         let mut rows = [0u32; 8];
         for (i, r) in rows.iter_mut().enumerate() {
             for &v in &src[(y + i) * stride + x..(y + i) * stride + x + 8] {
-                *r = r.wrapping_mul(0x0100_0193).wrapping_add(v as u32 + 1);
+                *r = r.wrapping_mul(0x0100_0193).wrapping_add(u32::from(v) + 1);
             }
         }
         Self::combine(&rows, 1, 0, 0)
@@ -294,7 +308,7 @@ pub(crate) struct AqMap {
 
 impl EncCtx {
     fn src(&self, plane: usize, x: usize, y: usize) -> i32 {
-        self.src[plane][y * self.stride[plane] + x] as i32
+        i32::from(self.src[plane][y * self.stride[plane] + x])
     }
 }
 
@@ -308,9 +322,9 @@ fn mv_bits(d: i32) -> f64 {
         1.0
     } else {
         let v = d.unsigned_abs() + 2;
-        let e = 31 - v.leading_zeros();
-        let frac = (v - (1 << e)) as f64 / (1u32 << e) as f64;
-        1.0 + 2.0 * (e as f64 + frac)
+        let e = v.ilog2();
+        let frac = f64::from(v - (1 << e)) / f64::from(1u32 << e);
+        1.0 + 2.0 * (f64::from(e) + frac)
     }
 }
 
@@ -421,8 +435,8 @@ impl TileDecoder<'_, '_> {
 
     fn qstep(&self) -> f64 {
         let bdi = ((self.f.bit_depth - 8) >> 1) as usize;
-        AC_QLOOKUP[bdi][self.f.hdr.base_q_idx as usize] as f64
-            / (1 << (self.f.bit_depth - 8)) as f64
+        f64::from(AC_QLOOKUP[bdi][self.f.hdr.base_q_idx as usize])
+            / f64::from(1 << (self.f.bit_depth - 8))
     }
 
     /// The partition of a block (encode mode), before the syntax codes it.
@@ -465,7 +479,7 @@ impl TileDecoder<'_, '_> {
             let mut sq = 0f64;
             for i in 0..s {
                 for j in 0..s {
-                    let v = e.src(0, x + j, y + i) as f64;
+                    let v = f64::from(e.src(0, x + j, y + i));
                     sum += v;
                     sq += v * v;
                 }
@@ -575,9 +589,9 @@ impl TileDecoder<'_, '_> {
             return 0;
         };
         let i = (self.b.mi_row >> 4) * aq.sb_cols + (self.b.mi_col >> 4);
-        let diff = aq.q[i] as i32 - self.current_q_index;
+        let diff = i32::from(aq.q[i]) - self.current_q_index;
         let res = self.f.hdr.delta_q_res;
-        (diff as f64 / (1 << res) as f64).round() as i32
+        (f64::from(diff) / f64::from(1 << res)).round() as i32
     }
 
     /// SATD between the source and `CurrFrame` over a region.
@@ -619,17 +633,16 @@ impl TileDecoder<'_, '_> {
         } else {
             Coder::cost(&self.cdf.y_mode[SIZE_GROUP[self.b.mi_size]], m)
         };
-        cost as f64 / 256.0
+        f64::from(cost) / 256.0
     }
 
     /// The cost in bits of coding angle delta `d` with directional mode
     /// `m` (either plane's), from the CDFs in force.
     fn angle_delta_bits(&self, m: usize, d: i32) -> f64 {
-        Coder::cost(
+        f64::from(Coder::cost(
             &self.cdf.angle_delta[m - V_PRED],
             (d + MAX_ANGLE_DELTA) as usize,
-        ) as f64
-            / 256.0
+        )) / 256.0
     }
 
     /// Whether this block's luma modes are searched at their angle deltas
@@ -697,7 +710,7 @@ impl TileDecoder<'_, '_> {
             } else {
                 &t.cdf.uv_mode_cfl_not_allowed[y_mode][..]
             };
-            let mut bits = Coder::cost(cdf, m) as f64 / 256.0;
+            let mut bits = f64::from(Coder::cost(cdf, m)) / 256.0;
             if deltas && is_directional_mode(m) {
                 bits += t.angle_delta_bits(m, d);
             }
@@ -787,7 +800,7 @@ impl TileDecoder<'_, '_> {
                 && bound < f64::MAX
                 && ys
                     .iter()
-                    .all(|y| y.2 > bound * tools.intra_early as f64 / 100.0)
+                    .all(|y| y.2 > bound * f64::from(tools.intra_early) / 100.0)
             {
                 return Vec::new();
             }
@@ -802,8 +815,8 @@ impl TileDecoder<'_, '_> {
             // `use_filter_intra` is coded for every DC_PRED block: its
             // cost is in the plain DC_PRED's rate too.
             let dc_bits = self.y_mode_bits(DC_PRED);
-            let off = Coder::cost(&self.cdf.filter_intra[ms], 0) as f64 / 256.0;
-            let on = Coder::cost(&self.cdf.filter_intra[ms], 1) as f64 / 256.0;
+            let off = f64::from(Coder::cost(&self.cdf.filter_intra[ms], 0)) / 256.0;
+            let on = f64::from(Coder::cost(&self.cdf.filter_intra[ms], 1)) / 256.0;
             if let Some(dc) = ys.iter_mut().find(|y| y.0 == DC_PRED) {
                 dc.2 += lambda * off;
             }
@@ -812,7 +825,7 @@ impl TileDecoder<'_, '_> {
             for fm in 0..5u8 {
                 self.b.filter_intra_mode = fm as usize;
                 let mode_bits =
-                    Coder::cost(&self.cdf.filter_intra_mode, fm as usize) as f64 / 256.0;
+                    f64::from(Coder::cost(&self.cdf.filter_intra_mode, fm as usize)) / 256.0;
                 let cost = self.try_intra(0, DC_PRED) as f64 + lambda * (dc_bits + on + mode_bits);
                 ys.push((DC_PRED, Some(fm), cost));
             }
@@ -1046,13 +1059,12 @@ impl TileDecoder<'_, '_> {
             {
                 continue;
             }
-            let (d, cost) = match found.iter().find(|f| f.0 == p.y_mode) {
-                Some(&(_, d, c)) => (d, c),
-                None => {
-                    let (d, c) = self.best_angle_delta_y(p.y_mode, *score);
-                    found.push((p.y_mode, d, c));
-                    (d, c)
-                }
+            let (d, cost) = if let Some(&(_, d, c)) = found.iter().find(|f| f.0 == p.y_mode) {
+                (d, c)
+            } else {
+                let (d, c) = self.best_angle_delta_y(p.y_mode, *score);
+                found.push((p.y_mode, d, c));
+                (d, c)
             };
             p.angle_delta_y = d;
             *score = cost;
@@ -1101,7 +1113,7 @@ impl TileDecoder<'_, '_> {
         if src_row * per_row + src_col >= active_row * per_row + active_col - INTRABC_DELAY_SB64 {
             return false;
         }
-        let gradient = 1 + INTRABC_DELAY_SB64 + sb128 as i32;
+        let gradient = 1 + INTRABC_DELAY_SB64 + i32::from(sb128);
         let wf = gradient * (active_row - src_row);
         if src_row > active_row || src_col >= active_col - INTRABC_DELAY_SB64 + wf {
             return false;
@@ -1235,7 +1247,10 @@ impl TileDecoder<'_, '_> {
         } else {
             // k-means, seeded across the range.
             let k = 8usize;
-            let (lo, hi) = (distinct[0] as f64, distinct[distinct.len() - 1] as f64);
+            let (lo, hi) = (
+                f64::from(distinct[0]),
+                f64::from(distinct[distinct.len() - 1]),
+            );
             let mut c: Vec<f64> = (0..k)
                 .map(|i| lo + (hi - lo) * (i as f64 + 0.5) / k as f64)
                 .collect();
@@ -1245,10 +1260,12 @@ impl TileDecoder<'_, '_> {
                 for &v in &vals {
                     let i = (0..k)
                         .min_by(|&a, &b| {
-                            (v as f64 - c[a]).abs().total_cmp(&(v as f64 - c[b]).abs())
+                            (f64::from(v) - c[a])
+                                .abs()
+                                .total_cmp(&(f64::from(v) - c[b]).abs())
                         })
                         .unwrap_or(0);
-                    sum[i] += v as f64;
+                    sum[i] += f64::from(v);
                     cnt[i] += 1;
                 }
                 for i in 0..k {
@@ -1281,10 +1298,10 @@ impl TileDecoder<'_, '_> {
         let e = self.enc.as_mut().expect("encode mode");
         for i in 0..onscreen_height {
             for j in 0..onscreen_width {
-                let v = e.src[0][(y0 + i) * e.stride[0] + x0 + j] as i32;
+                let v = i32::from(e.src[0][(y0 + i) * e.stride[0] + x0 + j]);
                 let mut best = (i32::MAX, 0u8);
                 for (k, &c) in colors.iter().take(n).enumerate() {
-                    let d = (v - c as i32).abs();
+                    let d = (v - i32::from(c)).abs();
                     if d < best.0 {
                         best = (d, k as u8);
                     }
@@ -1320,7 +1337,7 @@ impl TileDecoder<'_, '_> {
                 let mut t = 0i64;
                 for dy in 0..=ssy {
                     for dx in 0..=ssx {
-                        t += e.src(0, lx + dx, ly + dy) as i64;
+                        t += i64::from(e.src(0, lx + dx, ly + dy));
                     }
                 }
                 let v = t << (3 - ssx - ssy);
@@ -1338,14 +1355,14 @@ impl TileDecoder<'_, '_> {
             let mut csum = 0i64;
             for i in 0..h {
                 for j in 0..w {
-                    csum += e.src(plane, x0 + j, y0 + i) as i64;
+                    csum += i64::from(e.src(plane, x0 + j, y0 + i));
                 }
             }
             let cavg = csum / (w * h) as i64;
             let mut num = 0i64;
             for i in 0..h {
                 for j in 0..w {
-                    num += (e.src(plane, x0 + j, y0 + i) as i64 - cavg) * (l[i * w + j] - avg);
+                    num += (i64::from(e.src(plane, x0 + j, y0 + i)) - cavg) * (l[i * w + j] - avg);
                 }
             }
             alphas[k] = ((64 * num) as f64 / den as f64).round().clamp(-16.0, 16.0) as i32;
@@ -1361,7 +1378,7 @@ impl TileDecoder<'_, '_> {
     fn enc_decide_block_greedy(&mut self) {
         let lambda = self.enc().lambda;
         let ms = self.b.mi_size;
-        self.plan = Default::default();
+        self.plan = Plan::default();
         self.b.use_filter_intra = false;
         self.b.angle_delta_y = 0;
         self.b.angle_delta_uv = 0;
@@ -1490,8 +1507,8 @@ impl TileDecoder<'_, '_> {
         let bd = self.f.bit_depth;
         let bdi = ((bd - 8) >> 1) as usize;
         let q = self.f.hdr.base_q_idx as i32;
-        let dc_q = DC_QLOOKUP[bdi][clip3(0, 255, q + self.f.hdr.delta_q_y_dc) as usize] as i64;
-        let ac_q = AC_QLOOKUP[bdi][q as usize] as i64;
+        let dc_q = i64::from(DC_QLOOKUP[bdi][clip3(0, 255, q + self.f.hdr.delta_q_y_dc) as usize]);
+        let ac_q = i64::from(AC_QLOOKUP[bdi][q as usize]);
         let denom: i64 = match tx_sz {
             TX_32X32 | TX_16X32 | TX_32X16 => 2,
             _ => 1,
@@ -1501,7 +1518,7 @@ impl TileDecoder<'_, '_> {
         let mut bits = 0f64;
         for i in 0..th {
             for j in 0..tw {
-                let l = enc.coefs[i * tw + j] as i64;
+                let l = i64::from(enc.coefs[i * tw + j]);
                 if l != 0 {
                     bits += 2.0 + 2.0 * ((l.unsigned_abs() + 1) as f64).log2();
                     let qq = if i == 0 && j == 0 { dc_q } else { ac_q };
@@ -1517,13 +1534,13 @@ impl TileDecoder<'_, '_> {
         let mut sse = 0f64;
         for i in 0..h {
             for j in 0..w {
-                let res = enc.src(0, x + j, y + i) - cur.get(x + j, y + i) as i32;
-                let d = (res - rec[i * w + j]) as f64;
+                let res = enc.src(0, x + j, y + i) - i32::from(cur.get(x + j, y + i));
+                let d = f64::from(res - rec[i * w + j]);
                 sse += d * d;
             }
         }
-        let step = ac_q as f64 / (8 << (bd - 8)) as f64;
-        sse + 0.3 * step * step * (1 << (2 * (bd - 8))) as f64 * bits
+        let step = ac_q as f64 / f64::from(8 << (bd - 8));
+        sse + 0.3 * step * step * f64::from(1 << (2 * (bd - 8))) * bits
     }
 
     /// The transform type the decoder derives for an intra chroma block.
@@ -1546,7 +1563,7 @@ impl TileDecoder<'_, '_> {
         }
     }
 
-    /// Whether the block, predicted from LAST_FRAME with `mv`, has an
+    /// Whether the block, predicted from `LAST_FRAME` with `mv`, has an
     /// all-zero residual after quantisation.
     fn inter_residual_is_zero(&mut self, mv: Mv) -> bool {
         let planes = if self.b.has_chroma { 3 } else { 1 };
@@ -1725,7 +1742,7 @@ impl TileDecoder<'_, '_> {
                 return None;
             }
             for (a, &b) in p1[..w * h].iter_mut().zip(&p2[..w * h]) {
-                *a = ((*a as i32 + b as i32 + 1) >> 1) as i16;
+                *a = ((i32::from(*a) + i32::from(b) + 1) >> 1) as i16;
             }
             let e = self.enc();
             let st = e.stride[0];
@@ -1864,7 +1881,7 @@ impl TileDecoder<'_, '_> {
                     let jr = (last_x + 1 - rx0).clamp(jl as i32, wi) as usize;
                     let edge = |part: &[u16], v: u16| -> u64 {
                         part.iter()
-                            .map(|&a| (a as i32 - v as i32).unsigned_abs() as u64)
+                            .map(|&a| u64::from((i32::from(a) - i32::from(v)).unsigned_abs()))
                             .sum()
                     };
                     s += edge(&srow[..jl], row[0]) + edge(&srow[jr..], row[last_x as usize]);
@@ -2132,7 +2149,7 @@ impl TileDecoder<'_, '_> {
                     .iter_mut()
                     .zip(srow.iter().zip(crow))
                 {
-                    *r = a as i32 - b as i32;
+                    *r = i32::from(a) - i32::from(b);
                     sum_abs += r.unsigned_abs();
                 }
             }
@@ -2155,8 +2172,8 @@ impl TileDecoder<'_, '_> {
             _ => (self.f.hdr.delta_q_v_dc, self.f.hdr.delta_q_v_ac),
         };
         let q = self.qindex();
-        let dc_q = DC_QLOOKUP[bdi][clip3(0, 255, q + dc_delta) as usize] as f64;
-        let ac_q = AC_QLOOKUP[bdi][clip3(0, 255, q + ac_delta) as usize] as f64;
+        let dc_q = f64::from(DC_QLOOKUP[bdi][clip3(0, 255, q + dc_delta) as usize]);
+        let ac_q = f64::from(AC_QLOOKUP[bdi][clip3(0, 255, q + ac_delta) as usize]);
         let denom = match tx_sz {
             TX_32X32 | TX_16X32 | TX_32X16 | TX_16X64 | TX_64X16 => 2.0,
             TX_64X64 | TX_32X64 | TX_64X32 => 4.0,
@@ -2178,7 +2195,7 @@ impl TileDecoder<'_, '_> {
             0.62
         };
         // Every level zero when no coefficient can reach the dead zones.
-        let top = sum_abs as f64 * coef_bound(tx_sz, tx_type);
+        let top = f64::from(sum_abs) * coef_bound(tx_sz, tx_type);
         let enc = self.enc.as_mut().expect("encode mode");
         if top * ac_r < dz && top * dc_r < 0.5 {
             // (Only the first `tw * th`, the block's, are read: the levels
@@ -2292,17 +2309,6 @@ impl TileDecoder<'_, '_> {
 
     /// The luma transform types worth a trial for this transform block.
     fn tx_type_candidates(&self, tx_sz: usize) -> TxTypes {
-        let mut out = TxTypes {
-            types: [DCT_DCT; 16],
-            n: 1,
-        };
-        if self.b.lossless || TX_SIZE_SQR_UP[tx_sz] > TX_32X32 || self.qindex() == 0 {
-            return out;
-        }
-        let set = self.get_tx_set(tx_sz);
-        if set == 0 {
-            return out;
-        }
         const ORDER: [usize; 16] = [
             DCT_DCT,
             ADST_ADST,
@@ -2321,6 +2327,17 @@ impl TileDecoder<'_, '_> {
             V_FLIPADST,
             H_FLIPADST,
         ];
+        let mut out = TxTypes {
+            types: [DCT_DCT; 16],
+            n: 1,
+        };
+        if self.b.lossless || TX_SIZE_SQR_UP[tx_sz] > TX_32X32 || self.qindex() == 0 {
+            return out;
+        }
+        let set = self.get_tx_set(tx_sz);
+        if set == 0 {
+            return out;
+        }
         let max = self.enc().tools.tx_types as usize;
         out.n = 0;
         for t in ORDER
@@ -2532,7 +2549,7 @@ impl TileDecoder<'_, '_> {
             self.sd.set_trial_bits(bits_start + bits);
             self.plane_tx_type = ptt;
             let rdo = self.rdo();
-            rdo.nonzero += (eob > 0) as u32;
+            rdo.nonzero += u32::from(eob > 0);
             rdo.tx_coded = Some(eob);
         }
         self.enc.as_mut().expect("encode mode").tx_states = [pre, post_state];

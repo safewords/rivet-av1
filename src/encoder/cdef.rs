@@ -10,7 +10,7 @@
 //! plus the cost of signalling an index per 64x64 block, and each block
 //! takes its best.
 
-use crate::consts::*;
+use crate::consts::MI_SIZE;
 use crate::decoder::FrameCtx;
 use crate::decoder::postfilter::{cdef_direction, cdef_filter_block};
 use crate::tables::CDEF_UV_DIR;
@@ -211,7 +211,7 @@ pub(crate) fn search(
             set.push(add.1);
         }
         let (t, pick) = best_for(&set);
-        let cost = t + lambda * (bits as f64) * nb as f64;
+        let cost = t + lambda * f64::from(bits) * nb as f64;
         if cost < best.0 {
             best = (cost, set.clone(), pick);
         }
@@ -360,7 +360,7 @@ fn block_sse(
     let mut s = 0u64;
     for i in 0..h.min(fh.saturating_sub(y0)) {
         for j in 0..w.min(fw.saturating_sub(x0)) {
-            let d = res[i * w + j] as i64 - src[(y0 + i) * stride + x0 + j] as i64;
+            let d = i64::from(res[i * w + j]) - i64::from(src[(y0 + i) * stride + x0 + j]);
             s += (d * d) as u64;
         }
     }

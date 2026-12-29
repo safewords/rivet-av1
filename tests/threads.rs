@@ -89,7 +89,7 @@ fn within(
     });
     match rx.recv_timeout(limit) {
         Ok(units) => units,
-        Err(_) => panic!("{what}: no result after {limit:?}: a hang"),
+        Err(e) => panic!("{what}: no result after {limit:?}, a hang: {e}"),
     }
 }
 
@@ -205,7 +205,7 @@ fn damage(packets: &[Vec<u8>], rng: &mut Rng) -> Vec<Vec<u8>> {
             rng.next() % n
         };
         let p = &mut s[k];
-        for _ in 0..1 + rng.next() % 4 {
+        for _ in 0..=(rng.next() % 4) {
             if !p.is_empty() {
                 let i = rng.next() % p.len();
                 p[i] ^= 1 << (rng.next() % 8);
@@ -360,7 +360,7 @@ fn a_bound_on_the_samples_in_flight_changes_no_frame() {
                         .iter()
                         .map(common::frame_md5)
                         .collect(),
-                ))
+                ));
             };
             for p in &packets {
                 dec.queue(p);

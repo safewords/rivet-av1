@@ -54,16 +54,16 @@ pub(crate) fn quantisers(
                     let (mut sum, mut n) = (0u64, 0u64);
                     for yy in (by..ey).step_by(2) {
                         for xx in (bx..ex).step_by(2) {
-                            sum += y[yy * stride + xx] as u64;
+                            sum += u64::from(y[yy * stride + xx]);
                             n += 1;
                         }
                     }
                     let mean = (sum / n.max(1)) as i64;
                     for yy in (by..ey).step_by(2) {
                         for xx in (bx..ex).step_by(2) {
-                            let v = y[yy * stride + xx] as i64;
+                            let v = i64::from(y[yy * stride + xx]);
                             intra += (v - mean).unsigned_abs();
-                            inter += (v - prev[yy * stride + xx] as i64).unsigned_abs();
+                            inter += (v - i64::from(prev[yy * stride + xx])).unsigned_abs();
                         }
                     }
                 }
@@ -79,20 +79,21 @@ pub(crate) fn quantisers(
     let mean = (importance.iter().map(|v| v.ln()).sum::<f64>() / importance.len() as f64).exp();
     let bdi = ((bit_depth - 8) >> 1) as usize;
     let table = &AC_QLOOKUP[bdi];
-    let base = table[base_q as usize] as f64;
+    let base = f64::from(table[base_q as usize]);
     let mut any = false;
     let q: Vec<u8> = importance
         .iter()
         .map(|&imp| {
             let step = base * (imp / mean).powf(-ALPHA);
             // The index whose step is nearest (the table rises).
-            let i = table.partition_point(|&t| (t as f64) < step);
-            let i =
-                if i > 0 && (i == 256 || (step - table[i - 1] as f64) < (table[i] as f64 - step)) {
-                    i - 1
-                } else {
-                    i
-                };
+            let i = table.partition_point(|&t| f64::from(t) < step);
+            let i = if i > 0
+                && (i == 256 || (step - f64::from(table[i - 1])) < (f64::from(table[i]) - step))
+            {
+                i - 1
+            } else {
+                i
+            };
             let qi = (i as i32).clamp(base_q as i32 - MAX_DELTA, base_q as i32 + MAX_DELTA);
             let qi = qi.clamp(1, 255);
             any |= qi != base_q as i32;

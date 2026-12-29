@@ -1,8 +1,10 @@
 //! Encodes raw 8-bit 4:2:0 planar video (I420), or a Y4M file (4:2:0,
 //! 4:2:2, 4:4:4 or monochrome; 8, 10 or 12 bits), to an AV1 IVF file.
 //!
+//! ```text
 //! cargo run --release --example av1_ivfenc -- input.yuv WIDTH HEIGHT output.ivf [QUANTIZER] [settings]
 //! cargo run --release --example av1_ivfenc -- input.y4m output.ivf [QUANTIZER] [settings]
+//! ```
 //!
 //! Settings are `name=value`: `speed`, `tiles` (tile columns, log2),
 //! `threads`, `frames` (at most this many), `key` (key frame interval),
@@ -125,8 +127,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     eprintln!(
         "{n} frames, {} bytes, {:.2} frames/s ({:.3} MP/s)",
         bytes.len(),
-        n as f64 / secs,
-        n as f64 * w as f64 * h as f64 / secs / 1e6
+        f64::from(n) / secs,
+        f64::from(n) * f64::from(w) * f64::from(h) / secs / 1e6
     );
     std::fs::write(&output, bytes)?;
     Ok(())

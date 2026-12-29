@@ -53,11 +53,11 @@ impl Plane {
             if bit_depth > 8 {
                 let samples = luma[2 * y * w..][..2 * w].as_chunks::<2>().0;
                 for (o, b) in out.iter_mut().zip(samples) {
-                    *o += u16::from_le_bytes(*b) as u32;
+                    *o += u32::from(u16::from_le_bytes(*b));
                 }
             } else {
                 for (o, &b) in out.iter_mut().zip(&luma[y * w..][..w]) {
-                    *o += b as u32;
+                    *o += u32::from(b);
                 }
             }
         };
@@ -157,7 +157,7 @@ fn intra_cost(p: &Plane, x: isize, y: isize, pred: &mut [u16; B * B]) -> u64 {
         (y > 0).then(|| std::array::from_fn(|j| p.data[p.at(x + j as isize, y - 1)]));
     let left: Option<[u16; B]> =
         (x > 0).then(|| std::array::from_fn(|i| p.data[p.at(x - 1, y + i as isize)]));
-    let sum = |e: &[u16; B]| e.iter().map(|&v| v as u32).sum::<u32>();
+    let sum = |e: &[u16; B]| e.iter().map(|&v| u32::from(v)).sum::<u32>();
     let dc = match (&top, &left) {
         (Some(t), Some(l)) => (sum(t) + sum(l)).div_ceil(2 * B as u32),
         (Some(e), None) | (None, Some(e)) => sum(e).div_ceil(B as u32),
@@ -272,7 +272,7 @@ fn search(
             for j in 0..B {
                 let p = (a[j] + c[j]).div_ceil(2);
                 half[i * B + j] = p;
-                sad += s[j].abs_diff(p) as u64;
+                sad += u64::from(s[j].abs_diff(p));
             }
         }
         if sad < c {
@@ -293,7 +293,7 @@ mod tests {
         let mut f = Frame::new(w, h, bit_depth, ChromaFormat::Yuv420);
         for y in 0..h {
             for x in 0..w {
-                let (u, v) = (x as i64 + dx, y as i64 + dy);
+                let (u, v) = (i64::from(x) + dx, i64::from(y) + dy);
                 // (Smooth gradients and hard edges, as a picture has.)
                 let t = 120.0
                     + 50.0 * (u as f64 * 0.21).sin() * (v as f64 * 0.17).cos()

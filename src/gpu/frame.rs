@@ -5,10 +5,12 @@ use std::sync::{Arc, Mutex};
 
 use super::Stats;
 use super::device::{Buf, Device, DeviceError, DeviceResult, Kernel, bytes_of};
-use super::kernels::{self as k, *};
+use super::kernels::{
+    self as k, INTER_DIFF, NO_RESIDUAL, Picture, Piece, RESTORE_COPY, RESTORE_PIECE, RESTORE_SGR,
+    Reference, Restore, UPSCALE_H, UPSCALE_W,
+};
 use super::lower::{Leveled, Lowered};
-use crate::consts::round2;
-use crate::consts::*;
+use crate::consts::{MI_SIZE, RESTORE_NONE, RESTORE_SGRPROJ, round2};
 use crate::decoder::FrameCtx;
 use crate::decoder::postfilter;
 use crate::decoder::state::{FrameBuf, Pool, RefData};
@@ -21,6 +23,10 @@ mod host {
         (; $($name:ident($params:ident)),* $(,)?) => {
             $(
                 #[allow(non_upper_case_globals)]
+                #[allow(
+                    clippy::cast_ptr_alignment,
+                    reason = "a parameter block starts a buffer, and `Device::alloc` aligns those to 256"
+                )]
                 pub(crate) const $name: Kernel = {
                     unsafe fn body(p: *const u8, item: u32) {
                         // SAFETY: what `Kernel::host` asks of its caller.
@@ -49,7 +55,7 @@ pub(crate) struct DeviceFrame {
 /// What the encoder's driver (`super::enc`) does with a [`Gpu`].
 #[cfg(feature = "encoder")]
 mod encoding {
-    use super::*;
+    use super::{Buf, DeviceFrame, DeviceResult, Gpu, Plane};
     use crate::gpu::device::Read;
 
     impl DeviceFrame {
@@ -240,7 +246,9 @@ impl Lowered {
         let first = b.is_zero();
         if !first {
             let shift = |items: &mut Vec<Leveled>, by: u32| {
-                items.iter_mut().for_each(|i| i.piece.cmd += by);
+                for i in items {
+                    i.piece.cmd += by;
+                }
             };
             shift(&mut self.inter_items, b.inters);
             shift(&mut self.intra_items, b.intras);
@@ -314,17 +322,17 @@ impl Gpu {
             device: Exclusive(device),
             failed: None,
             spare: Vec::new(),
-            returned: Default::default(),
-            wedges: Default::default(),
-            commands: Default::default(),
-            params: Default::default(),
-            residual: Default::default(),
-            masks: Default::default(),
+            returned: Arc::default(),
+            wedges: Scratch::default(),
+            commands: Scratch::default(),
+            params: Scratch::default(),
+            residual: Scratch::default(),
+            masks: Scratch::default(),
             arena: Vec::new(),
             lowered: Vec::new(),
             stats: Stats::default(),
             #[cfg(test)]
-            coverage: Default::default(),
+            coverage: std::collections::BTreeMap::new(),
             #[cfg(test)]
             preset: None,
         }
@@ -353,16 +361,15 @@ impl Gpu {
         let mut returned = self.returned.lock().unwrap_or_else(|e| e.into_inner());
         self.spare.append(&mut returned);
         drop(returned);
-        let buf = match self.spare.iter().rposition(|b| b.len == len) {
-            Some(i) => self.spare.swap_remove(i),
-            None => {
-                // A size not seen lately: the oldest make room.
-                while self.spare.len() > SPARE {
-                    let b = self.spare.remove(0);
-                    self.device.get().free(b);
-                }
-                self.device.get().alloc(len)?
+        let buf = if let Some(i) = self.spare.iter().rposition(|b| b.len == len) {
+            self.spare.swap_remove(i)
+        } else {
+            // A size not seen lately: the oldest make room.
+            while self.spare.len() > SPARE {
+                let b = self.spare.remove(0);
+                self.device.get().free(b);
             }
+            self.device.get().alloc(len)?
         };
         Ok(Plane { buf, stride, rows })
     }
@@ -409,10 +416,10 @@ impl Gpu {
             return Ok(());
         }
         self.stats.launches += 1;
-        self.stats.items += count as u64;
+        self.stats.items += u64::from(count);
         #[cfg(test)]
         {
-            *self.coverage.entry(kernel.name.into()).or_default() += count as u64;
+            *self.coverage.entry(kernel.name.into()).or_default() += u64::from(count);
         }
         self.device.get().run(kernel, params, first, count)
     }
@@ -705,12 +712,13 @@ impl Gpu {
         let each = |n: &dyn Fn(usize) -> u32| -> [u32; 3] {
             std::array::from_fn(|p| if p < np { n(p) } else { 0 })
         };
-        let scale = |p: usize| match h.use_superres && p < np {
-            true => {
+        let scale = |p: usize| {
+            if h.use_superres && p < np {
                 let (step, start) = postfilter::upscale_steps(f, p);
                 (step as i32, start as i32)
+            } else {
+                (0, 0)
             }
-            false => (0, 0),
         };
         let picture = [Picture {
             cur: addresses(&cur),
@@ -754,7 +762,7 @@ impl Gpu {
             sharpness: h.loop_filter_sharpness,
             cdef_damping: h.cdef_damping,
             cdef_cols: cdef_cols as u32,
-            upscale_cur: twice as u32,
+            upscale_cur: u32::from(twice),
             cdef_strengths: [
                 h.cdef_y_pri_strength,
                 h.cdef_y_sec_strength,
@@ -823,7 +831,7 @@ impl Gpu {
     /// Counts what kinds of commands a frame had, for the tests to know
     /// what they tested.
     #[cfg(test)]
-    fn cover(&mut self, f: &FrameCtx, tiles: &[Box<Lowered>], edges: &[Edge], lr: &[Restore]) {
+    fn cover(&mut self, f: &FrameCtx, tiles: &[Box<Lowered>], edges: &[k::Edge], lr: &[Restore]) {
         let mut hit = |what: String| *self.coverage.entry(what).or_default() += 1;
         for t in tiles {
             for c in &t.inters {
@@ -841,7 +849,7 @@ impl Gpu {
             }
             for c in &t.intras {
                 hit(format!("intra mode {}", c.mode));
-                if c.flags & (UPSAMPLE_ABOVE | UPSAMPLE_LEFT) != 0 {
+                if c.flags & (k::UPSAMPLE_ABOVE | k::UPSAMPLE_LEFT) != 0 {
                     hit("edge upsampled".into());
                 }
                 if c.strength_above | c.strength_left != 0 {
@@ -860,7 +868,7 @@ impl Gpu {
             hit(format!(
                 "edge size {} plane {}",
                 e.size,
-                (e.plane > 0) as u8
+                u8::from(e.plane > 0)
             ));
         }
         for r in lr {
@@ -924,8 +932,8 @@ fn restorations(f: &FrameCtx) -> (Vec<Restore>, Vec<Piece>) {
                     _ => {}
                 }
                 let cmd = units.len() as u32;
-                for y in 0..(u.h as u32).div_ceil(RESTORE_PIECE) as u16 {
-                    for x in 0..(u.w as u32).div_ceil(RESTORE_PIECE) as u16 {
+                for y in 0..u32::from(u.h).div_ceil(RESTORE_PIECE) as u16 {
+                    for x in 0..u32::from(u.w).div_ceil(RESTORE_PIECE) as u16 {
                         items.push(Piece { cmd, x, y });
                     }
                 }

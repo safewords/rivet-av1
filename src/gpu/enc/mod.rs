@@ -16,13 +16,24 @@ use super::device::{Buf, DeviceError, DeviceResult, Read, bytes_of};
 use super::frame::{DeviceFrame, Gpu};
 use super::kernels as av1_dec;
 use crate::cdf::CdfContext;
-use crate::consts::*;
+use crate::consts::{
+    ALTREF2_FRAME, BWDREF_FRAME, DCT_DCT, GOLDEN_FRAME, LAST_FRAME, LAST2_FRAME, LAST3_FRAME,
+    PARTITION_NONE, PARTITION_SPLIT, TX_32X32, TX_64X64, TX_SIZES_ALL,
+};
 use crate::encoder::{fwd, rdoq};
 use crate::symbol::Coder;
-use crate::tables::*;
+use crate::tables::{
+    AC_QLOOKUP, ADJUSTED_TX_SIZE, COEFF_BASE_CTX_OFFSET, DC_QLOOKUP,
+    DEFAULT_INTRA_FRAME_Y_MODE_CDF, TRANSFORM_ROW_SHIFT, TX_HEIGHT, TX_HEIGHT_LOG2, TX_SIZE_SQR,
+    TX_SIZE_SQR_UP, TX_WIDTH, TX_WIDTH_LOG2,
+};
 use av1_dec::{Picture, Reference};
 use kernels as k;
-use kernels::*;
+use kernels::{
+    CDEF_GROUPS, CDEF_SETS, CDEF_UV, CDEF_Y, CoefCosts, Costs, EncPicture, Fixed, KIND_COMPOUND,
+    KIND_INTRA, KIND_SINGLE, LEVELS, MODE_PHASES, MODES, RECORD, REFS, SCANS, SEARCH_STAGES, SIDES,
+    State, TRIES, TxInfo, UV_CFL, WEIGHTS, WHOLE, cdef_uv_strength, cdef_y_strength,
+};
 
 pub(crate) mod kernels;
 #[cfg(test)]
@@ -37,6 +48,10 @@ pub(crate) mod host {
         (; $($name:ident($params:ident)),* $(,)?) => {
             $(
                 #[allow(non_upper_case_globals)]
+                #[allow(
+                    clippy::cast_ptr_alignment,
+                    reason = "a parameter block starts a buffer, and `Device::alloc` aligns those to 256"
+                )]
                 pub(crate) const $name: Kernel = {
                     unsafe fn body(p: *const u8, item: u32) {
                         // SAFETY: what `Kernel::host` asks of its caller.
@@ -295,7 +310,7 @@ impl Decisions {
         for c in 0..eob {
             let mut v = 0;
             if self.words[mask + c / 16] >> (c & 15) & 1 != 0 {
-                v = self.words[at] as i16 as i32;
+                v = i32::from(self.words[at] as i16);
                 at += 1;
             }
             out[scan[c] as usize & 1023] = v;
@@ -423,9 +438,9 @@ impl EncGpu {
         self.state = g.alloc(size_of::<State>())?;
         self.raw = g.alloc(self.raw_len())?;
         let fixed = g.alloc(size_of::<Fixed>())?;
-        let tables = [tables(self.shape.ssx, self.shape.ssy)];
+        let tables = tables(self.shape.ssx, self.shape.ssy);
         // SAFETY: a `Fixed` has no padding.
-        g.upload(fixed, unsafe { bytes_of(&tables) })?;
+        g.upload(fixed, unsafe { bytes_of(std::slice::from_ref(&tables)) })?;
         let mut c = Carve {
             base: self.memory.ptr,
             used: 0,
@@ -723,7 +738,7 @@ impl EncGpu {
             e.top = e.top_intra;
         }
         e.past = job.past.min(refs);
-        e.pairs = (job.pairs && refs > 1) as u32;
+        e.pairs = u32::from(job.pairs && refs > 1);
         e.filter = job.filter;
         e.pic.cdef_damping = job.cdef_damping;
         e.dc_q = DC_QLOOKUP[bdi][(q + job.y_dc).clamp(0, 255) as usize] as u32;
@@ -828,7 +843,7 @@ impl EncGpu {
             if state.waiting == 0 {
                 break;
             }
-            if round > units || (round + 2 * KEY_ROUNDS) as u64 * all as u64 >= 1 << 32 {
+            if round > units || u64::from(round + 2 * KEY_ROUNDS) * u64::from(all) >= 1 << 32 {
                 return Err(DeviceError("intra blocks that wait for ever".into()));
             }
         }
@@ -1000,7 +1015,7 @@ fn tables(ssx: u32, ssy: u32) -> Fixed {
                 log2w: w.trailing_zeros(),
                 log2h: h.trailing_zeros(),
                 row_shift: TRANSFORM_ROW_SHIFT[t] as u32,
-                q_shift: (w * h > 256) as u32 + (w * h > 1024) as u32,
+                q_shift: u32::from(w * h > 256) + u32::from(w * h > 1024),
                 scan: start as u32,
                 gain: (1.0 / fwd::gain(t)) as f32,
                 energy: rdoq::energy(t, DCT_DCT) as f32,
@@ -1034,7 +1049,7 @@ pub(crate) fn costs(c: &CdfContext, key: bool, ssx: u32, ssy: u32, refs: &[i32])
         std::array::from_fn(|level| {
             let t = tx_size(chroma, level as u32, ssx, ssy);
             let ctx = (TX_SIZE_SQR[t] + TX_SIZE_SQR_UP[t] + 1) >> 1;
-            let p = chroma as usize;
+            let p = usize::from(chroma);
             let u = |cdf: &[u16], v: usize| Coder::cost(cdf, v).min(65535) as u16;
             let multi = TX_WIDTH_LOG2[t].min(5) + TX_HEIGHT_LOG2[t].min(5) - 4;
             let eob: &[u16] = match multi {
@@ -1097,7 +1112,8 @@ pub(crate) fn costs(c: &CdfContext, key: bool, ssx: u32, ssy: u32, refs: &[i32])
         };
         mean(&[0, 1, 2, 3].map(|ctx| bits(cdf(ctx), v)))
     };
-    let s = |i: usize, v: bool| mean(&[0, 1, 2].map(|ctx| bits(&c.single_ref[ctx][i], v as usize)));
+    let s =
+        |i: usize, v: bool| mean(&[0, 1, 2].map(|ctx| bits(&c.single_ref[ctx][i], usize::from(v))));
     Box::new(Costs {
         coef,
         y_mode: std::array::from_fn(|m| {

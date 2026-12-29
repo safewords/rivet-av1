@@ -172,7 +172,7 @@ def main():
     hdr = '''//! Constant tables of the AV1 specification.
 //!
 //! Transcribed from the AV1 Bitstream & Decoding Process Specification
-//! (AOMedia) by `tools/gen_tables.py`, from the text of the specification:
+//! (`AOMedia`) by `tools/gen_tables.py`, from the text of the specification:
 //! default CDFs, scans, quantiser lookups and matrices, filter taps,
 //! block-size and transform-size lookups. They are data, reproduced from
 //! the specification under its own names (upper-cased). Do not edit by

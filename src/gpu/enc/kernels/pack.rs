@@ -5,7 +5,7 @@ use core::sync::atomic::{AtomicU32, Ordering};
 
 use super::super::av1_dec::{at_mut, get, load};
 use super::filter::cdef_set;
-use super::*;
+use super::{EncPicture, LEVELS, RECORD};
 
 /// Puts a block out, at the next place there is: [`RECORD`] words of what
 /// it is, then for each plane with a residual a bit for each coefficient
@@ -20,7 +20,7 @@ pub unsafe fn av1_enc_pack(e: &EncPicture, item: u32) {
     // SAFETY: the unit's level, and its block if it is its first; the
     // words at the place it is given.
     unsafe {
-        let level = load(e.map, item) as u32;
+        let level = u32::from(load(e.map, item));
         if (ux | uy) & ((1 << level) - 1) != 0 || !e.fits(level, ux, uy) {
             return;
         }
@@ -34,7 +34,7 @@ pub unsafe fn av1_enc_pack(e: &EncPicture, item: u32) {
             words += eob.div_ceil(16);
             let mut i = 0;
             while i < eob {
-                words += (level_at(e, plane, level, [ux, uy], i) != 0) as u32;
+                words += u32::from(level_at(e, plane, level, [ux, uy], i) != 0);
                 i += 1;
             }
             plane += 1;
@@ -46,14 +46,14 @@ pub unsafe fn av1_enc_pack(e: &EncPicture, item: u32) {
             item,
             item >> 16,
             level
-                | (c.kind as u32) << 2
-                | (c.skip as u32) << 4
+                | u32::from(c.kind) << 2
+                | u32::from(c.skip) << 4
                 | set << 5
-                | (c.tx_type as u32) << 8,
-            c.refs[0] as u32 | (c.refs[1] as u32) << 8,
-            c.mode as u32 | ((c.angle + 3) as u32) << 8,
-            c.uv_mode as u32 | ((c.uv_angle + 3) as u32) << 8,
-            c.cfl[0] as u8 as u32 | (c.cfl[1] as u8 as u32) << 8,
+                | u32::from(c.tx_type) << 8,
+            u32::from(c.refs[0]) | u32::from(c.refs[1]) << 8,
+            u32::from(c.mode) | ((c.angle + 3) as u32) << 8,
+            u32::from(c.uv_mode) | ((c.uv_angle + 3) as u32) << 8,
+            u32::from(c.cfl[0] as u8) | u32::from(c.cfl[1] as u8) << 8,
             c.mv[0],
             c.mv[0] >> 16,
             c.mv[1],
@@ -100,8 +100,8 @@ unsafe fn level_at(e: &EncPicture, plane: usize, level: u32, [ux, uy]: [u32; 2],
     let (lw, lh) = e.unit_shift(plane);
     // SAFETY: the caller's.
     unsafe {
-        let t = &(*e.fixed).tx[(plane > 0) as usize][level as usize & 3];
-        let p = load((&raw const (*e.fixed).scan).cast::<u16>(), t.scan + i) as u32;
+        let t = &(*e.fixed).tx[usize::from(plane > 0)][level as usize & 3];
+        let p = u32::from(load((&raw const (*e.fixed).scan).cast::<u16>(), t.scan + i));
         let bwl = t.log2w.min(5);
         let (row, col) = (p >> bwl, p & ((1 << bwl) - 1));
         *get(&e.lev, plane).add(e.at(plane, level, (ux << lw) + col, (uy << lh) + row))

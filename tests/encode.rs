@@ -20,16 +20,16 @@ fn cfg_for(w: u32, h: u32) -> Config {
 }
 
 fn psnr(a: &Frame, b: &Frame, plane: usize) -> f64 {
-    let maxv = ((1u32 << a.bit_depth) - 1) as f64;
+    let maxv = f64::from((1u32 << a.bit_depth) - 1);
     let pl = a.planes[plane];
     let mut se = 0f64;
     for y in 0..pl.height {
         for x in 0..pl.width {
-            let d = a.sample(plane, x, y) as f64 - b.sample(plane, x, y) as f64;
+            let d = f64::from(a.sample(plane, x, y)) - f64::from(b.sample(plane, x, y));
             se += d * d;
         }
     }
-    let mse = se / (pl.width * pl.height) as f64;
+    let mse = se / f64::from(pl.width * pl.height);
     if mse == 0.0 {
         f64::INFINITY
     } else {
@@ -65,8 +65,9 @@ fn synthetic(w: u32, h: u32, t: u32, bit_depth: u32) -> Frame {
                 // Luma pans 2 samples a frame, chroma (half resolution) 1.
                 let xs = if p == 0 { x + 2 * t } else { x + t };
                 let v = if p == 0 {
-                    let ring = ((xs as f64 - 20.0).hypot(y as f64 - 14.0) / 3.0).sin() * 50.0;
-                    (110.0 + ring + ((xs * 7 + y * 3) % 23) as f64) as u16
+                    let ring =
+                        ((f64::from(xs) - 20.0).hypot(f64::from(y) - 14.0) / 3.0).sin() * 50.0;
+                    (110.0 + ring + f64::from((xs * 7 + y * 3) % 23)) as u16
                 } else {
                     (90 + (xs * 2 + y + p as u32 * 17) % 60) as u16
                 };
@@ -382,7 +383,7 @@ fn reformat(src: &Frame, w: u32, h: u32, bit_depth: u32, chroma: ChromaFormat) -
                 // Luma coordinates, then the source plane's.
                 let (lx, ly) = ((x << sx) + 40, (y << sy) + 30);
                 let (px, py) = if p == 0 { (lx, ly) } else { (lx >> 1, ly >> 1) };
-                let v = src.sample(p, px, py) as u32;
+                let v = u32::from(src.sample(p, px, py));
                 f.set_sample(
                     p,
                     x,
@@ -601,7 +602,7 @@ fn film_grain_round_trips() {
         let mut s = 0.0;
         for _ in 0..4 {
             seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-            s += (seed >> 8) as f64 / (1u32 << 24) as f64 - 0.5;
+            s += f64::from(seed >> 8) / f64::from(1u32 << 24) - 0.5;
         }
         s * 3f64.sqrt()
     };
@@ -615,8 +616,8 @@ fn film_grain_round_trips() {
                 let k = if p == 0 { 1.0 } else { 2.0 };
                 for y in 0..pl.height {
                     for x in 0..pl.width {
-                        let (fx, fy) = (x as f64 * k, y as f64 * k);
-                        let d = (fx - 60.0 - 2.0 * t as f64).hypot(fy - 64.0);
+                        let (fx, fy) = (f64::from(x) * k, f64::from(y) * k);
+                        let d = (fx - 60.0 - 2.0 * f64::from(t)).hypot(fy - 64.0);
                         let v = if p == 0 {
                             60.0 + fx * 0.5 + fy * 0.3 + if d < 30.0 { 50.0 } else { 0.0 }
                         } else {
@@ -638,7 +639,7 @@ fn film_grain_round_trips() {
                             white[(y + dy).min(ph - 1) * pw + (x + dx).min(pw - 1)]
                         };
                         let n = (at(0, 0) + at(1, 0) + at(0, 1) + at(1, 1)) / 2.0;
-                        let v = g.sample(p, x as u32, y as u32) as f64 + n * s;
+                        let v = f64::from(g.sample(p, x as u32, y as u32)) + n * s;
                         g.set_sample(p, x as u32, y as u32, v.round().clamp(0.0, 255.0) as u16);
                     }
                 }
@@ -664,11 +665,11 @@ fn film_grain_round_trips() {
         let mut se = 0.0;
         for y in 0..pl.height {
             for x in 0..pl.width {
-                let e = d.sample(0, x, y) as f64 - n.sample(0, x, y) as f64;
+                let e = f64::from(d.sample(0, x, y)) - f64::from(n.sample(0, x, y));
                 se += e * e;
             }
         }
-        strength.push((se / (pl.width * pl.height) as f64).sqrt());
+        strength.push((se / f64::from(pl.width * pl.height)).sqrt());
     };
     for f in &frames {
         let tu = enc.encode(f).unwrap();
@@ -909,11 +910,11 @@ fn rate_control_first_group_on_target() {
         .iter()
         .map(|f| {
             let mut f = f.clone();
-            for v in f.data.iter_mut() {
+            for v in &mut f.data {
                 s ^= s << 13;
                 s ^= s >> 7;
                 s ^= s << 17;
-                *v = (*v as i32 + ((s >> 40) % 21) as i32 - 10).clamp(0, 255) as u8;
+                *v = (i32::from(*v) + ((s >> 40) % 21) as i32 - 10).clamp(0, 255) as u8;
             }
             f
         })
@@ -965,7 +966,7 @@ fn rate_control_first_group_on_target() {
 /// natural video (a key frame then seven inter frames). Run with
 /// `cargo test --release --test encode -- --ignored --nocapture`.
 #[test]
-#[ignore]
+#[ignore = "prints the README's table"]
 fn quality_table() {
     let src = natural(8);
     eprintln!(

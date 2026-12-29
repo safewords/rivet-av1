@@ -12,7 +12,7 @@
 //! (`recovery.rs`), which leaves the output of a stream that keeps them
 //! unchanged.
 
-use crate::consts::*;
+use crate::consts::{KEY_FRAME, MAX_TILE_WIDTH, MI_SIZE, REFS_PER_FRAME, SUPERRES_NUM};
 use crate::header::{FrameHeader, RefState};
 use crate::obu::SequenceHeader;
 
@@ -44,7 +44,7 @@ fn id_len(seq: &SequenceHeader) -> u32 {
     seq.additional_frame_id_length_minus_1 + seq.delta_frame_id_length_minus_2 + 3
 }
 
-/// The frame id requirements of a frame header (show_existing_frame equal
+/// The frame id requirements of a frame header (`show_existing_frame` equal
 /// to 0) once parsed against `st`, and the validity of its references:
 /// those broken, the rules of the header's own fields first (the first is
 /// what a strict decoder reports), then a reference that is not the frame
@@ -254,13 +254,13 @@ fn level_of(seq: &SequenceHeader) -> Option<Level> {
     level(*seq.seq_level_idx.get(seq.op)?)
 }
 
-/// The limits of A.3 on one frame (show_existing_frame equal to 0): its
+/// The limits of A.3 on one frame (`show_existing_frame` equal to 0): its
 /// size and its tiles. The first one broken, named.
 pub(crate) fn frame_level(seq: &SequenceHeader, h: &FrameHeader) -> Option<String> {
     let l = level_of(seq)?;
     let lv = l.name;
     let (uw, fw, fh) = (h.upscaled_width, h.frame_width, h.frame_height);
-    if uw as u64 * fh as u64 > l.max_pic_size {
+    if u64::from(uw) * u64::from(fh) > l.max_pic_size {
         return Some(format!(
             "level {lv}: UpscaledWidth * FrameHeight ({uw} x {fh}) is more than MaxPicSize {} (A.3)",
             l.max_pic_size
@@ -301,8 +301,8 @@ pub(crate) fn frame_level(seq: &SequenceHeader, h: &FrameHeader) -> Option<Strin
         let (c0, c1) = (ti.mi_col_starts[col], ti.mi_col_starts[col + 1]);
         let tile_width = ((c1 - c0) * MI_SIZE) as u64;
         let right_most = c1 == h.mi_cols;
-        let upscaled = tile_width * h.superres_denom as u64 / SUPERRES_NUM as u64;
-        if upscaled > MAX_TILE_WIDTH as u64 {
+        let upscaled = tile_width * u64::from(h.superres_denom) / u64::from(SUPERRES_NUM);
+        if upscaled > u64::from(MAX_TILE_WIDTH) {
             return Some(format!(
                 "level {lv}: tile column {col}: TileWidth * SuperresDenom / SUPERRES_NUM \
                  ({upscaled}) is more than MAX_TILE_WIDTH (A.3)"
@@ -315,7 +315,7 @@ pub(crate) fn frame_level(seq: &SequenceHeader, h: &FrameHeader) -> Option<Strin
                  is less than {min} (A.3)"
             ));
         }
-        let cropped = fw as i64 - (c0 * MI_SIZE) as i64;
+        let cropped = i64::from(fw) - (c0 * MI_SIZE) as i64;
         if cropped < 8 {
             return Some(format!(
                 "level {lv}: tile column {col}: CroppedTileWidth {cropped} is less than 8 (A.3)"
@@ -330,7 +330,7 @@ pub(crate) fn frame_level(seq: &SequenceHeader, h: &FrameHeader) -> Option<Strin
                      {tile_height}) is more than 4096 * 2304 (A.3)"
                 ));
             }
-            let cropped = fh as i64 - (r0 * MI_SIZE) as i64;
+            let cropped = i64::from(fh) - (r0 * MI_SIZE) as i64;
             if col == 0 && cropped < 8 {
                 return Some(format!(
                     "level {lv}: tile row {row}: CroppedTileHeight {cropped} is less than 8 (A.3)"
@@ -402,7 +402,7 @@ impl Rates {
             self.units.push_back(UnitCount::default());
         }
         self.per_second = per_second(seq).unwrap_or(1).max(1) as usize;
-        let samples = h.upscaled_width as u64 * h.frame_height as u64;
+        let samples = u64::from(h.upscaled_width) * u64::from(h.frame_height);
         let u = self.units.back_mut().expect("a unit");
         if h.show_existing_frame {
             u.displayed += samples;
@@ -417,14 +417,15 @@ impl Rates {
         let l = level_of(seq)?;
         let lv = l.name;
         // Seconds per temporal unit: ticks * units / time_scale.
-        let ticks = seq.num_ticks_per_picture as u128 * seq.num_units_in_display_tick as u128;
-        let scale = seq.time_scale as u128;
+        let ticks =
+            u128::from(seq.num_ticks_per_picture) * u128::from(seq.num_units_in_display_tick);
+        let scale = u128::from(seq.time_scale);
         if ticks == 0 || scale == 0 || !seq.equal_picture_interval {
             return None;
         }
         let u = *self.units.back().expect("a unit");
         // displayed / (ticks / scale) <= MaxDisplayRate
-        if u.displayed as u128 * scale > l.max_display_rate as u128 * ticks {
+        if u128::from(u.displayed) * scale > u128::from(l.max_display_rate) * ticks {
             return Some(format!(
                 "level {lv}: TotalDisplayLumaSampleRate ({} samples in a temporal unit of {ticks} \
                  / {scale} s) is more than MaxDisplayRate {} (A.3)",
@@ -437,7 +438,7 @@ impl Rates {
         }
         let n = self.units.len() as u128;
         let span = n * ticks;
-        let sum = |f: fn(&UnitCount) -> u64| self.units.iter().map(f).sum::<u64>() as u128;
+        let sum = |f: fn(&UnitCount) -> u64| u128::from(self.units.iter().map(f).sum::<u64>());
         let checks: [(&str, u128, u64); 3] = [
             ("NumFrameHeadersSec", sum(|u| u.headers), l.max_header_rate),
             (
@@ -454,7 +455,7 @@ impl Rates {
         let limit_names = ["MaxHeaderRate", "MaxDecodeRate", "MaxTiles * 120"];
         for ((what, count, max), limit) in checks.into_iter().zip(limit_names) {
             // count / (span / scale) <= max
-            if count * scale > max as u128 * span {
+            if count * scale > u128::from(max) * span {
                 return Some(format!(
                     "level {lv}: {what} ({count} over {n} temporal units of {ticks} / {scale} s) \
                      is more than {limit} {max} (A.3)"
@@ -468,16 +469,17 @@ impl Rates {
 /// How many temporal units make a second of display time (at least one),
 /// if the sequence says.
 fn per_second(seq: &SequenceHeader) -> Option<u64> {
-    let ticks = seq.num_ticks_per_picture * seq.num_units_in_display_tick as u64;
+    let ticks = seq.num_ticks_per_picture * u64::from(seq.num_units_in_display_tick);
     if ticks == 0 || !seq.equal_picture_interval {
         return None;
     }
-    Some(seq.time_scale as u64 / ticks)
+    Some(u64::from(seq.time_scale) / ticks)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::consts::{INTER_FRAME, OBU_SEQUENCE_HEADER};
 
     #[test]
     fn the_lowest_level_of_everyday_sizes() {
@@ -587,7 +589,7 @@ mod tests {
             feature_enabled: [[false; 8]; 8],
             feature_data: [[0; 8]; 8],
             gm_params: [[0; 6]; 8],
-            film_grain: Default::default(),
+            film_grain: crate::header::FilmGrainParams::default(),
         });
         st.slots = std::array::from_fn(|_| Some(slot.clone()));
         st

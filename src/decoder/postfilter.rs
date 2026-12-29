@@ -3,11 +3,20 @@
 //! restoration (7.17).
 
 use crate::bits::floor_log2;
-use crate::consts::*;
+use crate::consts::{
+    FILTER_BITS, GLOBAL_GLOBALMV, GLOBALMV, INTRA_FRAME, MAX_LOOP_FILTER, MI_SIZE, MI_SIZE_LOG2,
+    NEARESTMV, RESTORE_NONE, RESTORE_SGRPROJ, RESTORE_WIENER, SEG_LVL_ALT_LF_Y_V,
+    SGRPROJ_MTABLE_BITS, SGRPROJ_PRJ_BITS, SGRPROJ_RECIP_BITS, SGRPROJ_RST_BITS, SGRPROJ_SGR_BITS,
+    SUPERRES_EXTRA_BITS, SUPERRES_FILTER_OFFSET, SUPERRES_FILTER_TAPS, SUPERRES_SCALE_BITS,
+    SUPERRES_SCALE_MASK, block_height, block_width, clip3, round2, round2_64,
+};
 use crate::decoder::FrameCtx;
 use crate::decoder::state::{FrameBuf, Mi, PlaneBuf};
 use crate::header::FrameHeader;
-use crate::tables::*;
+use crate::tables::{
+    CDEF_DIRECTIONS, CDEF_PRI_TAPS, CDEF_SEC_TAPS, CDEF_UV_DIR, DIV_TABLE, SGR_PARAMS, TX_HEIGHT,
+    TX_WIDTH, UPSCALE_FILTER,
+};
 
 // ---------------------------------------------------------------------------
 // Loop filter (7.14)
@@ -248,9 +257,10 @@ impl LfLevels {
     #[inline(always)]
     fn level(&self, h: &FrameHeader, m: &Mi, i: usize) -> usize {
         let segment = m.segment_id as usize;
-        let rf = m.ref_frame[0] as i32;
+        let rf = i32::from(m.ref_frame[0]);
         let mode = m.y_mode as usize;
-        let mode_type = (mode >= NEARESTMV && mode != GLOBALMV && mode != GLOBAL_GLOBALMV) as usize;
+        let mode_type =
+            usize::from(mode >= NEARESTMV && mode != GLOBALMV && mode != GLOBAL_GLOBALMV);
         let delta_lf = if h.delta_lf_multi {
             m.delta_lf[i]
         } else {
@@ -259,7 +269,7 @@ impl LfLevels {
         if delta_lf == 0 && segment < 8 && (-1..8).contains(&rf) {
             self.lvl[i][segment][(rf + 1) as usize][mode_type] as usize
         } else {
-            filter_level(h, i, segment, rf, mode_type, delta_lf as i32) as usize
+            filter_level(h, i, segment, rf, mode_type, i32::from(delta_lf)) as usize
         }
     }
 }
@@ -299,13 +309,7 @@ fn filter_level(
 
 /// `limit`, `blimit` and `thresh` of 7.14.4 for a level.
 fn filter_limits(sharp: i32, lvl: i32) -> (i32, i32, i32) {
-    let shift = if sharp > 4 {
-        2
-    } else if sharp > 0 {
-        1
-    } else {
-        0
-    };
+    let shift = if sharp > 4 { 2 } else { i32::from(sharp > 0) };
     let limit = if sharp > 0 {
         clip3(1, 9 - sharp, lvl >> shift)
     } else {
@@ -356,7 +360,7 @@ fn edge_unit(
     let row = (pr << sub_y) | sub_y;
     let col = (pc << sub_x) | sub_x;
     let m = &f.mi[row * ms + col];
-    if m.skip && m.ref_frame[0] as i32 > INTRA_FRAME {
+    if m.skip && i32::from(m.ref_frame[0]) > INTRA_FRAME {
         // A skipped inter block is filtered on its own edges alone.
         let plane_size = f.plane_residual_size(m.mi_size as usize, plane);
         let block_dim = if pass == 0 {
@@ -579,9 +583,9 @@ impl FilterCtx<'_> {
     fn params(&self, e: EdgeUnit) -> crate::dsp::lf::Params {
         let [limit, blimit, thresh] = self.limits[e.lvl as usize];
         crate::dsp::lf::Params {
-            limit: limit as i32,
-            blimit: blimit as i32,
-            thresh: thresh as i32,
+            limit: i32::from(limit),
+            blimit: i32::from(blimit),
+            thresh: i32::from(thresh),
             filter_size: e.size as usize,
             chroma: self.chroma,
             bit_depth: self.bit_depth,
@@ -621,7 +625,7 @@ impl FilterCtx<'_> {
         for l in 0..4isize {
             for k in -reach..reach {
                 v[(7 + k) as usize][l as usize] =
-                    p.get((base + l * along + k * step) as usize) as i32;
+                    i32::from(p.get((base + l * along + k * step) as usize));
             }
         }
         crate::dsp::lf::filter(&mut v, &self.params(e));
@@ -694,7 +698,7 @@ fn edge_loop_filter(
     let tx_sz = f.lf_tx_sizes[plane][(row >> sub_y) * cols + (col >> sub_x)] as usize;
     let plane_size = f.plane_residual_size(mi_size, plane);
     let skip = m.skip;
-    let is_intra = m.ref_frame[0] as i32 <= INTRA_FRAME;
+    let is_intra = i32::from(m.ref_frame[0]) <= INTRA_FRAME;
     let prev_tx_sz =
         f.lf_tx_sizes[plane][(prev_row >> sub_y) * cols + (prev_col >> sub_x)] as usize;
     let is_block_edge = if pass == 0 {
@@ -738,7 +742,8 @@ fn edge_loop_filter(
     let mut v: crate::dsp::lf::Edge = [[0; 4]; 14];
     for l in 0..4isize {
         for k in -reach..reach {
-            v[(7 + k) as usize][l as usize] = p.get((base + l * along + k * step) as usize) as i32;
+            v[(7 + k) as usize][l as usize] =
+                i32::from(p.get((base + l * along + k * step) as usize));
         }
     }
     let params = crate::dsp::lf::Params {
@@ -774,13 +779,13 @@ fn filter_strength(
     let h = &f.hdr;
     let m = &f.mi[row * f.ms + col];
     let segment = m.segment_id as usize;
-    let rf = m.ref_frame[0] as i32;
+    let rf = i32::from(m.ref_frame[0]);
     let mode = m.y_mode as usize;
-    let mode_type = (mode >= NEARESTMV && mode != GLOBALMV && mode != GLOBAL_GLOBALMV) as usize;
+    let mode_type = usize::from(mode >= NEARESTMV && mode != GLOBALMV && mode != GLOBAL_GLOBALMV);
     let delta_lf = if h.delta_lf_multi {
-        m.delta_lf[if plane == 0 { pass } else { plane + 1 }] as i32
+        i32::from(m.delta_lf[if plane == 0 { pass } else { plane + 1 }])
     } else {
-        m.delta_lf[0] as i32
+        i32::from(m.delta_lf[0])
     };
     // The adaptive filter strength selection process (7.14.5).
     let i = if plane == 0 { pass } else { plane + 1 };
@@ -806,13 +811,7 @@ fn filter_strength(
     }
     let lvl = lvl_seg;
     let sharp = h.loop_filter_sharpness;
-    let shift = if sharp > 4 {
-        2
-    } else if sharp > 0 {
-        1
-    } else {
-        0
-    };
+    let shift = if sharp > 4 { 2 } else { i32::from(sharp > 0) };
     let limit = if sharp > 0 {
         clip3(1, 9 - sharp, lvl >> shift)
     } else {
@@ -939,7 +938,7 @@ pub(crate) fn cdef_direction(f: &FrameCtx, r: usize, c: usize) -> (usize, i32) {
     for i in 0..8 {
         let row = &p.data[(y0 + i) * p.stride + x0..][..8];
         for j in 0..8 {
-            let x = (row[j] as i32 >> sh) - 128;
+            let x = (i32::from(row[j]) >> sh) - 128;
             partial[0][i + j] += x;
             partial[1][i + j / 2] += x;
             partial[2][i] += x;
@@ -1105,13 +1104,13 @@ pub(crate) fn cdef_filter_block(
         let out = &mut win[i * WS..i * WS + w + 2 * B];
         if inside_x {
             for (o, &v) in out.iter_mut().zip(&row[x0 - B..x0 + w + B]) {
-                *o = v as i32;
+                *o = i32::from(v);
             }
         } else {
             for (j, o) in out.iter_mut().enumerate() {
                 let x = x0 as isize + j as isize - B as isize;
                 if x >= 0 && (x as usize) < xlim {
-                    *o = row[x as usize] as i32;
+                    *o = i32::from(row[x as usize]);
                 }
             }
         }
@@ -1126,8 +1125,8 @@ pub(crate) fn cdef_filter_block(
 /// `stepX` and `initialSubpelX` of a plane (7.16).
 pub(crate) fn upscale_steps(f: &FrameCtx, plane: usize) -> (i64, i64) {
     let sub_x = f.plane_ss(plane).0 as u32;
-    let downscaled_w = round2(f.hdr.frame_width as i32, sub_x) as i64;
-    let upscaled_w = round2(f.hdr.upscaled_width as i32, sub_x) as i64;
+    let downscaled_w = i64::from(round2(f.hdr.frame_width as i32, sub_x));
+    let upscaled_w = i64::from(round2(f.hdr.upscaled_width as i32, sub_x));
     let step_x = ((downscaled_w << SUPERRES_SCALE_BITS) + upscaled_w / 2) / upscaled_w;
     let err = upscaled_w * step_x - (downscaled_w << SUPERRES_SCALE_BITS);
     let initial = (-((upscaled_w - downscaled_w) << (SUPERRES_SCALE_BITS - 1)) + upscaled_w / 2)
@@ -1147,7 +1146,7 @@ pub(crate) fn upscale(f: &FrameCtx, input: &FrameBuf) -> Option<FrameBuf> {
     let mut out = FrameBuf::default();
     for plane in 0..f.num_planes {
         let (sub_x, sub_y) = f.plane_ss(plane);
-        let upscaled_w = round2(f.hdr.upscaled_width as i32, sub_x as u32) as i64;
+        let upscaled_w = i64::from(round2(f.hdr.upscaled_width as i32, sub_x as u32));
         let plane_h = round2(f.hdr.frame_height as i32, sub_y as u32) as usize;
         let (step_x, initial_subpel_x) = upscale_steps(f, plane);
         let mi_w = (f.mi_cols >> sub_x) as i64;
@@ -1163,8 +1162,8 @@ pub(crate) fn upscale(f: &FrameCtx, input: &FrameBuf) -> Option<FrameBuf> {
                 let mut sum = 0i32;
                 for k in 0..SUPERRES_FILTER_TAPS {
                     let sx =
-                        (src_x_px + (k - SUPERRES_FILTER_OFFSET) as i64).clamp(0, max_x) as usize;
-                    sum += row[sx] as i32 * UPSCALE_FILTER[src_x_subpel][k as usize];
+                        (src_x_px + i64::from(k - SUPERRES_FILTER_OFFSET)).clamp(0, max_x) as usize;
+                    sum += i32::from(row[sx]) * UPSCALE_FILTER[src_x_subpel][k as usize];
                 }
                 dst.set(
                     x as usize,
@@ -1199,12 +1198,12 @@ impl LrCtx<'_> {
         let y = y.min(self.plane_end_y).max(0);
         if y < self.stripe_start_y {
             let y = (self.stripe_start_y - 2).max(y) as usize;
-            self.cur.get(x, y) as i32
+            i32::from(self.cur.get(x, y))
         } else if y > self.stripe_end_y {
             let y = (self.stripe_end_y + 2).min(y) as usize;
-            self.cur.get(x, y) as i32
+            i32::from(self.cur.get(x, y))
         } else {
-            self.cdef.get(x, y as usize) as i32
+            i32::from(self.cdef.get(x, y as usize))
         }
     }
 }
@@ -1448,8 +1447,8 @@ pub(crate) fn restore_rect_from_window(
             let r1 = SGR_PARAMS[set][2];
             for i in 0..h {
                 for j in 0..w {
-                    let u =
-                        (ctx.cdef.get(x0 as usize + j, y0 as usize + i) as i32) << SGRPROJ_RST_BITS;
+                    let u = i32::from(ctx.cdef.get(x0 as usize + j, y0 as usize + i))
+                        << SGRPROJ_RST_BITS;
                     let mut v = w1 * u;
                     v += if r0 != 0 {
                         w0 * buf.flt[0][i * w + j]
@@ -1486,7 +1485,7 @@ fn integral_images(buf: &mut LrBuffers, ww: usize, wh: usize) {
         buf.sq[(y + 1) * iw] = 0;
         buf.sum[(y + 1) * iw] = 0;
         for x in 0..ww {
-            let c = buf.win[y * ww + x] as i64;
+            let c = i64::from(buf.win[y * ww + x]);
             rs += c;
             rq += c * c;
             buf.sum[(y + 1) * iw + x + 1] = buf.sum[y * iw + x + 1] + rs;
@@ -1579,11 +1578,11 @@ pub(crate) fn box_filter_rect(
             let a = qb[xb] - qa[xb] - qb[xa] + qa[xa];
             let b = (sb[xb] - sa[xb] - sb[xa] + sa[xa]) as i32;
             let a = round2_64(a, 2 * (bd - 8));
-            let d = round2(b, bd - 8) as i64;
-            let p = (a * n as i64 - d * d).max(0);
-            let z = round2_64(p * s as i64, SGRPROJ_MTABLE_BITS as u32);
+            let d = i64::from(round2(b, bd - 8));
+            let p = (a * i64::from(n) - d * d).max(0);
+            let z = round2_64(p * i64::from(s), SGRPROJ_MTABLE_BITS as u32);
             let a2 = SGR_A2[z.min(255) as usize];
-            let b2 = ((1 << SGRPROJ_SGR_BITS) - a2) as i64 * b as i64 * one_over_n as i64;
+            let b2 = i64::from((1 << SGRPROJ_SGR_BITS) - a2) * i64::from(b) * i64::from(one_over_n);
             ar[j] = a2;
             br[j] = round2_64(b2, SGRPROJ_RECIP_BITS as u32) as i32;
         }
@@ -1618,20 +1617,20 @@ pub(crate) fn box_filter_rect(
         let w444 = |t: &[i32], j: usize| 4 * (t[j] + t[j + 1] + t[j + 2]);
         if pass == 0 && yabs & 1 != 0 {
             for j in 0..w {
-                let v = w565(a1, j) * u[j] as i32 + w565(b1, j);
+                let v = w565(a1, j) * i32::from(u[j]) + w565(b1, j);
                 out[j] = round2(v, round);
             }
         } else if pass == 0 {
             for j in 0..w {
                 let a = w565(a0, j) + w565(a2, j);
                 let b = w565(b0, j) + w565(b2, j);
-                out[j] = round2(a * u[j] as i32 + b, round);
+                out[j] = round2(a * i32::from(u[j]) + b, round);
             }
         } else {
             for j in 0..w {
                 let a = w343(a0, j) + w444(a1, j) + w343(a2, j);
                 let b = w343(b0, j) + w444(b1, j) + w343(b2, j);
-                out[j] = round2(a * u[j] as i32 + b, round);
+                out[j] = round2(a * i32::from(u[j]) + b, round);
             }
         }
     }
@@ -1653,6 +1652,7 @@ fn wiener_coefficient(coeff: &[i32; 3]) -> [i32; 7] {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::tables::{NUM_4X4_BLOCKS_HIGH, NUM_4X4_BLOCKS_WIDE};
     use std::sync::Arc;
 
     /// xorshift: `rnd(n)` is below `n`.
@@ -1856,7 +1856,7 @@ pub(crate) mod tests {
             tiles_ok: true,
             sbs_done: Vec::new(),
             filtered: None,
-            pool: Default::default(),
+            pool: Arc::default(),
             #[cfg(feature = "gpu")]
             on_device: false,
             #[cfg(feature = "gpu")]

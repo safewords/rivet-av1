@@ -29,11 +29,18 @@ use std::sync::Arc;
 
 use crate::bits::BitReader;
 use crate::cdf::CdfContext;
-use crate::consts::*;
+use crate::consts::{
+    ALTREF_FRAME, ALTREF2_FRAME, BWDREF_FRAME, GOLDEN_FRAME, INTRA_FRAME, INTRA_ONLY_FRAME,
+    KEY_FRAME, LAST_FRAME, LAST2_FRAME, MAX_FRAME_DISTANCE, MAX_OFFSET_HEIGHT, MAX_OFFSET_WIDTH,
+    MFMV_STACK_SIZE, MI_SIZE, MI_SIZE_LOG2, NONE, NUM_REF_FRAMES, OBU_FRAME, OBU_FRAME_HEADER,
+    OBU_METADATA, OBU_REDUNDANT_FRAME_HEADER, OBU_SEQUENCE_HEADER, OBU_TEMPORAL_DELIMITER,
+    OBU_TILE_GROUP, OBU_TILE_LIST, PRIMARY_REF_NONE, REF_SCALE_SHIFT, REFMVS_LIMIT, REFS_PER_FRAME,
+    RESTORE_NONE, SUPERRES_NUM, clip3, round2, round2signed,
+};
 use crate::frame::{ChromaFormat, ColorInfo, Frame, HdrMetadata};
 use crate::header::{FrameHeader, RefHeaderState, RefState, get_relative_dist};
 use crate::obu::{Metadata, SequenceHeader};
-use crate::tables::*;
+use crate::tables::{DIV_MULT, SUBSAMPLED_SIZE};
 use crate::{Error, Result};
 use shared::Shared;
 use state::{FrameBuf, Mi, Mv, Pool, RefData};
@@ -148,7 +155,7 @@ impl FrameCtx {
                     .cur
                     .planes
                     .iter()
-                    .map(|p| self.pool.plane(p.w, p.h, 0))
+                    .map(|p| Pool::plane(p.w, p.h, 0))
                     .collect(),
             },
             refs: self.refs.clone(),
@@ -305,8 +312,8 @@ impl FrameCtx {
         let Some(r) = &self.refs[idx] else {
             return false;
         };
-        let fw = self.hdr.frame_width as i64;
-        let fh = self.hdr.frame_height as i64;
+        let fw = i64::from(self.hdr.frame_width);
+        let fh = i64::from(self.hdr.frame_height);
         let x_scale = (((r.upscaled_width as i64) << REF_SCALE_SHIFT) + fw / 2) / fw;
         let y_scale = (((r.frame_height as i64) << REF_SCALE_SHIFT) + fh / 2) / fh;
         let no_scale = 1i64 << REF_SCALE_SHIFT;
@@ -333,6 +340,10 @@ pub enum CoefficientReader {
 }
 
 /// Decodes AV1 temporal units into frames.
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "settings and states that do not depend on each other"
+)]
 pub struct Decoder {
     pub(crate) seq: Option<Arc<SequenceHeader>>,
     pub(crate) ref_state: RefState,
@@ -415,6 +426,7 @@ impl Default for Decoder {
 
 impl Decoder {
     /// A decoder awaiting a sequence header.
+    #[must_use]
     pub fn new() -> Self {
         Decoder {
             seq: None,
@@ -430,18 +442,18 @@ impl Decoder {
             threads: 1,
             apply_grain: true,
             coeff_reader: CoefficientReader::Fast,
-            pool: Default::default(),
-            engine: Default::default(),
+            pool: crate::parallel::Pool::default(),
+            engine: pipeline::Engine::default(),
             pending: None,
             frames_in_flight: 1,
             samples_in_flight: u64::MAX,
-            units: Default::default(),
+            units: flight::Units::default(),
             flying: None,
             grounded: 0,
             ground_for: 0,
-            anchors: Default::default(),
-            planes: Default::default(),
-            recovery: Default::default(),
+            anchors: lst::Anchors::default(),
+            planes: Arc::default(),
+            recovery: recovery::Recovery::default(),
             conceal: false,
             cur_damaged: false,
             discard: false,
@@ -449,7 +461,7 @@ impl Decoder {
             unit_error: None,
             header_bytes: Vec::new(),
             header_bits: 0,
-            rates: Default::default(),
+            rates: conformance::Rates::default(),
             #[cfg(feature = "gpu")]
             gpu: None,
             #[cfg(feature = "gpu")]
@@ -485,11 +497,16 @@ impl Decoder {
 
     /// What the device has been made to do since it was set.
     #[cfg(feature = "gpu")]
+    #[must_use]
     pub fn device_stats(&self) -> Option<crate::gpu::Stats> {
         self.gpu.as_ref().map(|g| g.stats)
     }
 
     /// Whether frames are reconstructed on a device.
+    #[cfg_attr(
+        not(feature = "gpu"),
+        allow(clippy::unused_self, reason = "without the feature there is none")
+    )]
     fn has_device(&self) -> bool {
         #[cfg(feature = "gpu")]
         return self.gpu.is_some();
@@ -595,6 +612,7 @@ impl Decoder {
 
     /// The colour description of the sequence header in force, once one
     /// has been seen.
+    #[must_use]
     pub fn color_info(&self) -> Option<ColorInfo> {
         self.seq.as_deref().map(|s| color_info(&s.color))
     }
@@ -602,6 +620,7 @@ impl Decoder {
     /// The HDR metadata (content light level, mastering display) the
     /// stream has carried so far in the current coded video sequence;
     /// every shown [`Frame`] also carries it.
+    #[must_use]
     pub fn hdr_metadata(&self) -> HdrMetadata {
         self.hdr
     }
@@ -974,7 +993,7 @@ impl Decoder {
                 };
                 if hdr.show_existing_frame {
                     self.seen_frame_header = false;
-                    return self.show_existing(seq, hdr);
+                    return self.show_existing(&seq, &hdr);
                 }
                 self.keep_header(payload, r.position());
                 self.seen_frame_header = true;
@@ -1052,7 +1071,7 @@ impl Decoder {
     /// this does not wait for a reference that is still being decoded.
     fn check_frame(&self, seq: &SequenceHeader, hdr: &FrameHeader) -> Result<()> {
         let c = &seq.color;
-        if hdr.upscaled_width as u64 * hdr.frame_height as u64 > self.max_pixels {
+        if u64::from(hdr.upscaled_width) * u64::from(hdr.frame_height) > self.max_pixels {
             return Err(Error::bitstream(
                 "frame larger than the decoder's pixel limit",
             ));
@@ -1121,7 +1140,7 @@ impl Decoder {
             self.engine.wait_for_room(
                 self.frames_in_flight,
                 self.samples_in_flight,
-                hdr.upscaled_width as u64 * hdr.frame_height as u64,
+                u64::from(hdr.upscaled_width) * u64::from(hdr.frame_height),
             );
             let id = self.engine.submit(job);
             self.flying
@@ -1130,24 +1149,21 @@ impl Decoder {
                 .jobs
                 .push(id);
             let damaged = self.cur_damaged;
-            self.reference_update(&seq, &hdr, out, damaged);
+            self.reference_update(&seq, &hdr, &out, damaged);
             self.seen_frame_header = false;
             return Ok(());
         }
-        match self.engine.decode(job, self.threads) {
-            Some(true) => {
-                let damaged = self.cur_damaged;
-                self.reference_update(&seq, &hdr, out, damaged);
-                self.seen_frame_header = false;
-                Ok(())
-            }
+        if self.engine.decode(job, self.threads) == Some(true) {
+            let damaged = self.cur_damaged;
+            self.reference_update(&seq, &hdr, &out, damaged);
+            self.seen_frame_header = false;
+            Ok(())
+        } else {
             // A tile that does not parse or does not end with its padding:
             // decoded again as one thread decodes it, for the same error,
             // the same concealment and the same state after it.
-            _ => {
-                self.frame = Some(self.new_frame(seq, hdr));
-                self.tile_group(data)
-            }
+            self.frame = Some(self.new_frame(seq, hdr));
+            self.tile_group(data)
         }
     }
 
@@ -1183,6 +1199,10 @@ impl Decoder {
     /// the group's, and the frame in progress then holds how far each tile
     /// got (`sbs_done`).
     fn tile_group_in_place(&mut self, data: &[u8]) -> Result<bool> {
+        // Each tile: whether its padding checked out, and its CDFs when it is
+        // the one whose CDFs the frame keeps; and the superblocks it decoded.
+        type TileResult = (Result<(bool, Option<Box<CdfContext>>)>, usize);
+
         let f = self.frame.as_mut().expect("checked by the caller");
         let ti = f.hdr.tile_info.clone();
         let num_tiles = ti.cols * ti.rows;
@@ -1231,9 +1251,6 @@ impl Decoder {
             pos += tile_size;
         }
         let threads = self.threads.min(tile_data.len());
-        // Each tile: whether its padding checked out, and its CDFs when it is
-        // the one whose CDFs the frame keeps; and the superblocks it decoded.
-        type TileResult = (Result<(bool, Option<Box<CdfContext>>)>, usize);
         // Memory for the tiles' commands, that of the frames before.
         #[cfg(feature = "gpu")]
         let spare = std::sync::Mutex::new(
@@ -1390,7 +1407,7 @@ impl Decoder {
             .set(frame_syntax(&mut f, &self.ref_state.order_hint));
         keep(&data);
         let damaged = self.cur_damaged;
-        self.reference_update(&f.seq, &f.hdr, Arc::new(data), damaged);
+        self.reference_update(&f.seq, &f.hdr, &Arc::new(data), damaged);
     }
 
     /// Puts a frame that is about to be coded in the slots it is to be in,
@@ -1402,7 +1419,7 @@ impl Decoder {
         let data = Arc::new(ref_data(&f.seq, &f.hdr, Some(&f.pool)));
         keep(&data);
         let damaged = self.cur_damaged;
-        self.reference_update(&f.seq, &f.hdr, data.clone(), damaged);
+        self.reference_update(&f.seq, &f.hdr, &data, damaged);
         data
     }
 
@@ -1413,7 +1430,7 @@ impl Decoder {
         &mut self,
         seq: &Arc<SequenceHeader>,
         h: &FrameHeader,
-        data: Arc<RefData>,
+        data: &Arc<RefData>,
         damaged: bool,
     ) {
         let hs = Arc::new(RefHeaderState {
@@ -1443,7 +1460,7 @@ impl Decoder {
         self.ref_state.current_frame_id = h.current_frame_id;
         self.ref_state.frame_id_seen = true;
         if h.show_frame {
-            self.show(seq, &data, &h.film_grain, damaged);
+            self.show(seq, data, &h.film_grain, damaged);
         }
     }
 
@@ -1464,42 +1481,41 @@ impl Decoder {
         if self.unseen {
             return;
         }
-        match &mut self.flying {
-            Some(flight) => flight.shown.push(flight::Shown::Frame {
+        if let Some(flight) = &mut self.flying {
+            flight.shown.push(flight::Shown::Frame {
                 seq: seq.clone(),
                 data: data.clone(),
                 grain: Box::new(grain.clone()),
                 hdr: self.hdr,
                 concealed: damaged,
-            }),
-            None => {
-                #[cfg(feature = "gpu")]
-                if let Some(shown) = &mut self.deferred {
-                    shown.push(flight::Shown::Frame {
-                        seq: seq.clone(),
-                        data: data.clone(),
-                        grain: Box::new(grain.clone()),
-                        hdr: self.hdr,
-                        concealed: damaged,
-                    });
-                    return;
-                }
-                #[cfg(feature = "gpu")]
-                if let Some(g) = &mut self.gpu
-                    && let Err(e) = g.fetch(data, &self.planes)
-                {
-                    self.device_failure(e);
-                    return;
-                }
-                let mut out = self.output(seq, data, grain);
-                out.concealed = damaged;
-                self.shown.push(out);
+            });
+        } else {
+            #[cfg(feature = "gpu")]
+            if let Some(shown) = &mut self.deferred {
+                shown.push(flight::Shown::Frame {
+                    seq: seq.clone(),
+                    data: data.clone(),
+                    grain: Box::new(grain.clone()),
+                    hdr: self.hdr,
+                    concealed: damaged,
+                });
+                return;
             }
+            #[cfg(feature = "gpu")]
+            if let Some(g) = &mut self.gpu
+                && let Err(e) = g.fetch(data, &self.planes)
+            {
+                self.device_failure(e);
+                return;
+            }
+            let mut out = self.output(seq, data, grain);
+            out.concealed = damaged;
+            self.shown.push(out);
         }
     }
 
     /// `show_existing_frame` (7.4, 7.21).
-    fn show_existing(&mut self, seq: Arc<SequenceHeader>, hdr: FrameHeader) -> Result<()> {
+    fn show_existing(&mut self, seq: &Arc<SequenceHeader>, hdr: &FrameHeader) -> Result<()> {
         let idx = hdr.frame_to_show_map_idx;
         let data = self.refs[idx]
             .clone()
@@ -1507,7 +1523,7 @@ impl Decoder {
         let hs = self.ref_state.slots[idx]
             .clone()
             .ok_or_else(|| Error::bitstream("show_existing_frame of an empty slot"))?;
-        let damaged = match self.assess_shown(&seq, &hdr) {
+        let damaged = match self.assess_shown(seq, hdr) {
             Ok(d) => d,
             Err(e) => {
                 // A key frame's refresh did not happen.
@@ -1534,7 +1550,7 @@ impl Decoder {
                 }
             }
         }
-        self.show(&seq, &data, &hdr.film_grain, damaged);
+        self.show(seq, &data, &hdr.film_grain, damaged);
         Ok(())
     }
 
@@ -1701,7 +1717,7 @@ fn project(f: &mut FrameCtx, src: i32, dst_sign: i32) -> bool {
     for y8 in 0..h8 {
         for x8 in 0..w8 {
             let i = (y8 * w8 + x8) as usize;
-            let src_ref = saved.saved_ref_frames[i] as i32;
+            let src_ref = i32::from(saved.saved_ref_frames[i]);
             if src_ref <= INTRA_FRAME {
                 continue;
             }
@@ -1748,7 +1764,7 @@ fn motion_vector_storage(f: &FrameCtx, ref_order_hints: &[u32; 8]) -> (Vec<i8>, 
             let col = 2 * x8 + 1;
             let m = &f.mi[row * f.ms + col];
             for list in 0..2 {
-                let r = m.ref_frame[list] as i32;
+                let r = i32::from(m.ref_frame[list]);
                 if r > INTRA_FRAME {
                     let ref_idx = f.hdr.ref_frame_idx[(r - LAST_FRAME) as usize];
                     let dist = get_relative_dist(seq, ref_order_hints[ref_idx], f.hdr.order_hint);
@@ -1804,10 +1820,10 @@ pub(crate) fn ref_data(seq: &SequenceHeader, h: &FrameHeader, pool: Option<&Arc<
         subsampling_y: c.subsampling_y,
         order_hint: h.order_hint,
         saved_order_hints: h.order_hints,
-        syntax: Default::default(),
-        frame: Default::default(),
+        syntax: std::sync::OnceLock::new(),
+        frame: std::sync::OnceLock::new(),
         #[cfg(feature = "gpu")]
-        device: Default::default(),
+        device: std::sync::OnceLock::new(),
         pool: pool.cloned(),
     }
 }
@@ -1901,9 +1917,9 @@ fn build_frame_of(
     let ah = (mi_rows * MI_SIZE + 127) & !127;
     let mut planes = Vec::new();
     if kept.is_none() {
-        planes.push(pool.plane(aw + 32, ah + 32, 0));
+        planes.push(Pool::plane(aw + 32, ah + 32, 0));
         for _ in 1..num_planes {
-            planes.push(pool.plane((aw >> ssx) + 32, (ah >> ssy) + 32, 0));
+            planes.push(Pool::plane((aw >> ssx) + 32, (ah >> ssy) + 32, 0));
         }
     }
     let cdef_stride = (mi_cols >> 4) + 2;
@@ -1929,7 +1945,6 @@ fn build_frame_of(
         }
     }
     let mut f = FrameCtx {
-        seq: seq.clone(),
         hdr,
         bit_depth: c.bit_depth,
         ssx,
@@ -1968,6 +1983,8 @@ fn build_frame_of(
         on_device: false,
         #[cfg(feature = "gpu")]
         lowered: Vec::new(),
+        // (Last: `c` is a part of it.)
+        seq,
     };
     if f.hdr.use_ref_frame_mvs {
         motion_field_estimation(&mut f);
@@ -2097,9 +2114,10 @@ pub(crate) fn parallel_map<T: Send>(
 fn read_leb128(d: &[u8]) -> Result<(usize, usize)> {
     let mut value: u64 = 0;
     for i in 0..8 {
-        let b = *d
-            .get(i)
-            .ok_or_else(|| Error::bitstream("leb128 runs past the data"))? as u64;
+        let b = u64::from(
+            *d.get(i)
+                .ok_or_else(|| Error::bitstream("leb128 runs past the data"))?,
+        );
         value |= (b & 0x7f) << (i * 7);
         if b & 0x80 == 0 {
             return Ok((value as usize, i + 1));
@@ -2110,6 +2128,9 @@ fn read_leb128(d: &[u8]) -> Result<(usize, usize)> {
 
 /// Splits a whole Annex B bitstream (5.2's length-delimited format) into
 /// its temporal units, each without its `temporal_unit_size`.
+///
+/// # Errors
+/// When a `temporal_unit_size` is cut short, or runs past the end of the data.
 pub fn annexb_temporal_units(data: &[u8]) -> Result<Vec<&[u8]>> {
     let mut out = Vec::new();
     let mut pos = 0;

@@ -29,14 +29,14 @@ impl<'a> BitReader<'a> {
         }
         let b = (self.data[byte] >> (7 - (self.pos & 7))) & 1;
         self.pos += 1;
-        Ok(b as u32)
+        Ok(u32::from(b))
     }
 
     /// `f(n)` for n up to 32.
     pub(crate) fn f(&mut self, n: u32) -> Result<u32> {
         let mut x: u64 = 0;
         for _ in 0..n {
-            x = (x << 1) | self.bit()? as u64;
+            x = (x << 1) | u64::from(self.bit()?);
         }
         Ok(x as u32)
     }
@@ -47,7 +47,7 @@ impl<'a> BitReader<'a> {
 
     /// `su(n)`.
     pub(crate) fn su(&mut self, n: u32) -> Result<i32> {
-        let v = self.f(n)? as i64;
+        let v = i64::from(self.f(n)?);
         let sign = 1i64 << (n - 1);
         Ok(if v & sign != 0 { v - 2 * sign } else { v } as i32)
     }
@@ -82,7 +82,7 @@ impl<'a> BitReader<'a> {
         if lz >= 32 {
             return Ok(u32::MAX);
         }
-        let v = self.f(lz)? as u64;
+        let v = u64::from(self.f(lz)?);
         Ok((v + (1u64 << lz) - 1) as u32)
     }
 
@@ -90,7 +90,7 @@ impl<'a> BitReader<'a> {
     pub(crate) fn leb128(&mut self) -> Result<u64> {
         let mut value: u64 = 0;
         for i in 0..8 {
-            let b = self.f(8)? as u64;
+            let b = u64::from(self.f(8)?);
             value |= (b & 0x7f) << (i * 7);
             if b & 0x80 == 0 {
                 break;
@@ -109,6 +109,10 @@ impl<'a> BitReader<'a> {
 }
 
 /// `FloorLog2(x)` for x >= 1.
+#[allow(
+    clippy::manual_ilog2,
+    reason = "called for every symbol: `ilog2` adds a test for 0 and a panic"
+)]
 pub(crate) fn floor_log2(x: u32) -> u32 {
     31 - x.leading_zeros()
 }
@@ -120,7 +124,7 @@ pub(crate) fn ceil_log2(x: u32) -> u32 {
     }
     let mut i = 1;
     let mut p = 2u64;
-    while p < x as u64 {
+    while p < u64::from(x) {
         i += 1;
         p <<= 1;
     }
@@ -158,7 +162,7 @@ impl BitWriter {
     }
 
     pub(crate) fn flag(&mut self, b: bool) {
-        self.bit(b as u32);
+        self.bit(u32::from(b));
     }
 
     /// `trailing_bits()`: a one, then zeros to the byte boundary.

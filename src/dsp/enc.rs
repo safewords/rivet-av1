@@ -16,14 +16,14 @@ impl Px for i16 {
     const SIGNED16: bool = true;
     #[inline(always)]
     fn get(self) -> i32 {
-        self as i32
+        i32::from(self)
     }
 }
 
 impl Px for u16 {
     #[inline(always)]
     fn get(self) -> i32 {
-        self as i32
+        i32::from(self)
     }
 }
 
@@ -78,9 +78,9 @@ pub(crate) fn sad_scalar(
         let rb = &b[i * b_stride..i * b_stride + w];
         let mut acc = 0u32;
         for (&x, &y) in ra.iter().zip(rb) {
-            acc += (x as i32 - y as i32).unsigned_abs();
+            acc += (i32::from(x) - i32::from(y)).unsigned_abs();
         }
-        s += acc as u64;
+        s += u64::from(acc);
         if s > limit {
             return u64::MAX;
         }
@@ -91,6 +91,10 @@ pub(crate) fn sad_scalar(
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
 #[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::cast_ptr_alignment,
+    reason = "the loads and stores are the ones for any alignment"
+)]
 unsafe fn sad_avx2(
     a: &[u16],
     a_stride: usize,
@@ -100,7 +104,10 @@ unsafe fn sad_avx2(
     h: usize,
     limit: u64,
 ) -> u64 {
-    use std::arch::x86_64::*;
+    use std::arch::x86_64::{
+        __m256i, _mm256_add_epi32, _mm256_loadu_si256, _mm256_madd_epi16, _mm256_or_si256,
+        _mm256_set1_epi16, _mm256_setzero_si256, _mm256_storeu_si256, _mm256_subs_epu16,
+    };
     let mut s = 0u64;
     let ones = _mm256_set1_epi16(1);
     for i in 0..h {
@@ -112,8 +119,8 @@ unsafe fn sad_avx2(
             // SAFETY: j + 16 <= w, the length of both rows.
             let (x, y) = unsafe {
                 (
-                    _mm256_loadu_si256(ra.as_ptr().add(j) as *const __m256i),
-                    _mm256_loadu_si256(rb.as_ptr().add(j) as *const __m256i),
+                    _mm256_loadu_si256(ra.as_ptr().add(j).cast::<__m256i>()),
+                    _mm256_loadu_si256(rb.as_ptr().add(j).cast::<__m256i>()),
                 )
             };
             let d = _mm256_or_si256(_mm256_subs_epu16(x, y), _mm256_subs_epu16(y, x));
@@ -123,12 +130,12 @@ unsafe fn sad_avx2(
         }
         let mut lanes = [0u32; 8];
         // SAFETY: eight 32-bit lanes into eight u32s.
-        unsafe { _mm256_storeu_si256(lanes.as_mut_ptr() as *mut __m256i, acc) };
+        unsafe { _mm256_storeu_si256(lanes.as_mut_ptr().cast::<__m256i>(), acc) };
         let mut t: u32 = lanes.iter().sum();
         for k in j..w {
-            t += (ra[k] as i32 - rb[k] as i32).unsigned_abs();
+            t += (i32::from(ra[k]) - i32::from(rb[k])).unsigned_abs();
         }
-        s += t as u64;
+        s += u64::from(t);
         if s > limit {
             return u64::MAX;
         }
@@ -148,7 +155,10 @@ unsafe fn sad_neon(
     h: usize,
     limit: u64,
 ) -> u64 {
-    use std::arch::aarch64::*;
+    use std::arch::aarch64::{
+        vabd_u16, vabdq_u16, vaddv_u32, vaddvq_u32, vdup_n_u32, vdupq_n_u32, vld1_u16, vld1q_u16,
+        vpadal_u16, vpadalq_u16,
+    };
     let mut s = 0u64;
     // Four rows at a time between checks of the limit, the lanes summed
     // once for them (a lane holds at most 4 * 2 * 4095 per 8 samples of a
@@ -178,10 +188,10 @@ unsafe fn sad_neon(
                 j += 4;
             }
             for k in j..w {
-                tail += (ra[k] as i32 - rb[k] as i32).unsigned_abs();
+                tail += (i32::from(ra[k]) - i32::from(rb[k])).unsigned_abs();
             }
         }
-        s += (vaddvq_u32(acc) + vaddv_u32(acc4) + tail) as u64;
+        s += u64::from(vaddvq_u32(acc) + vaddv_u32(acc4) + tail);
         if s > limit {
             return u64::MAX;
         }
@@ -238,7 +248,10 @@ unsafe fn sad4_step2_neon(
     h: usize,
     limit: u64,
 ) -> [u64; 4] {
-    use std::arch::aarch64::*;
+    use std::arch::aarch64::{
+        vabd_u16, vabdq_u16, vaddv_u32, vaddvq_u32, vdup_n_u32, vdupq_n_u32, vld1_u16, vld1q_u16,
+        vpadal_u16, vpadalq_u16,
+    };
     let mut s = [0u64; 4];
     // As in `sad_neon`: four rows between checks, lanes of 32 bits.
     let mut i = 0;
@@ -275,12 +288,12 @@ unsafe fn sad4_step2_neon(
             }
             for (k, t) in tail.iter_mut().enumerate() {
                 for m in j..w {
-                    *t += (ra[m] as i32 - rb[m + 2 * k] as i32).unsigned_abs();
+                    *t += (i32::from(ra[m]) - i32::from(rb[m + 2 * k])).unsigned_abs();
                 }
             }
         }
         for k in 0..4 {
-            s[k] += (vaddvq_u32(acc[k]) + vaddv_u32(acc4[k]) + tail[k]) as u64;
+            s[k] += u64::from(vaddvq_u32(acc[k]) + vaddv_u32(acc4[k]) + tail[k]);
         }
         if s.iter().all(|&v| v > limit) {
             return [u64::MAX; 4];
@@ -308,7 +321,7 @@ pub(crate) fn sse_row(a: &[u16], b: &[u16]) -> u64 {
 pub(crate) fn sse_row_scalar(a: &[u16], b: &[u16]) -> u64 {
     let mut s = 0u64;
     for (&u, &v) in a.iter().zip(b) {
-        let d = u as i64 - v as i64;
+        let d = i64::from(u) - i64::from(v);
         s += (d * d) as u64;
     }
     s
@@ -316,8 +329,16 @@ pub(crate) fn sse_row_scalar(a: &[u16], b: &[u16]) -> u64 {
 
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
+#[allow(
+    clippy::cast_ptr_alignment,
+    reason = "the loads and stores are the ones for any alignment"
+)]
 unsafe fn sse_row_avx2(a: &[u16], b: &[u16]) -> u64 {
-    use std::arch::x86_64::*;
+    use std::arch::x86_64::{
+        __m256i, _mm256_add_epi64, _mm256_castsi256_si128, _mm256_cvtepu32_epi64,
+        _mm256_extracti128_si256, _mm256_loadu_si256, _mm256_madd_epi16, _mm256_or_si256,
+        _mm256_setzero_si256, _mm256_storeu_si256, _mm256_subs_epu16,
+    };
     let w = a.len().min(b.len());
     let mut acc = _mm256_setzero_si256();
     let mut j = 0;
@@ -325,8 +346,8 @@ unsafe fn sse_row_avx2(a: &[u16], b: &[u16]) -> u64 {
         // SAFETY: j + 16 <= w, the length of both rows.
         let (x, y) = unsafe {
             (
-                _mm256_loadu_si256(a.as_ptr().add(j) as *const __m256i),
-                _mm256_loadu_si256(b.as_ptr().add(j) as *const __m256i),
+                _mm256_loadu_si256(a.as_ptr().add(j).cast::<__m256i>()),
+                _mm256_loadu_si256(b.as_ptr().add(j).cast::<__m256i>()),
             )
         };
         // |d| up to 12 bits: d * d + d' * d' fits 32 bits; summed in 64.
@@ -338,14 +359,17 @@ unsafe fn sse_row_avx2(a: &[u16], b: &[u16]) -> u64 {
     }
     let mut lanes = [0u64; 4];
     // SAFETY: four 64-bit lanes into four u64s.
-    unsafe { _mm256_storeu_si256(lanes.as_mut_ptr() as *mut __m256i, acc) };
+    unsafe { _mm256_storeu_si256(lanes.as_mut_ptr().cast::<__m256i>(), acc) };
     lanes.iter().sum::<u64>() + sse_row_scalar(&a[j..w], &b[j..w])
 }
 
 #[cfg(target_arch = "aarch64")]
 #[target_feature(enable = "neon")]
 unsafe fn sse_row_neon(a: &[u16], b: &[u16]) -> u64 {
-    use std::arch::aarch64::*;
+    use std::arch::aarch64::{
+        vabdq_u16, vaddvq_u64, vdupq_n_u64, vget_low_u16, vld1q_u16, vmull_high_u16, vmull_u16,
+        vpadalq_u32,
+    };
     let w = a.len().min(b.len());
     let mut acc = vdupq_n_u64(0);
     let mut j = 0;
@@ -421,7 +445,7 @@ pub(crate) fn satd_scalar<B: Px>(
             let mut d = [0i32; 16];
             for i in 0..4 {
                 for j in 0..4 {
-                    d[i * 4 + j] = a[(by + i) * a_stride + bx + j] as i32
+                    d[i * 4 + j] = i32::from(a[(by + i) * a_stride + bx + j])
                         - b[(by + i) * b_stride + bx + j].get();
                 }
             }
@@ -434,24 +458,35 @@ pub(crate) fn satd_scalar<B: Px>(
 /// Eight `B`s as 32-bit lanes.
 #[cfg(target_arch = "x86_64")]
 #[inline(always)]
+#[allow(
+    clippy::cast_ptr_alignment,
+    reason = "the loads and stores are the ones for any alignment"
+)]
 unsafe fn load8<B: Px>(p: &[B]) -> std::arch::x86_64::__m256i {
-    use std::arch::x86_64::*;
+    use std::arch::x86_64::{
+        __m128i, __m256i, _mm_loadu_si128, _mm256_cvtepi16_epi32, _mm256_cvtepu16_epi32,
+        _mm256_loadu_si256,
+    };
     debug_assert!(p.len() >= 8);
     // SAFETY: the caller passes at least eight elements; the size of `B`
     // says which they are.
     unsafe {
         if B::SIGNED16 {
-            _mm256_cvtepi16_epi32(_mm_loadu_si128(p.as_ptr() as *const __m128i))
+            _mm256_cvtepi16_epi32(_mm_loadu_si128(p.as_ptr().cast::<__m128i>()))
         } else if std::mem::size_of::<B>() == 2 {
-            _mm256_cvtepu16_epi32(_mm_loadu_si128(p.as_ptr() as *const __m128i))
+            _mm256_cvtepu16_epi32(_mm_loadu_si128(p.as_ptr().cast::<__m128i>()))
         } else {
-            _mm256_loadu_si256(p.as_ptr() as *const __m256i)
+            _mm256_loadu_si256(p.as_ptr().cast::<__m256i>())
         }
     }
 }
 
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
+#[allow(
+    clippy::cast_ptr_alignment,
+    reason = "the loads and stores are the ones for any alignment"
+)]
 unsafe fn satd_avx2<B: Px>(
     a: &[u16],
     a_stride: usize,
@@ -460,7 +495,12 @@ unsafe fn satd_avx2<B: Px>(
     w: usize,
     h: usize,
 ) -> u64 {
-    use std::arch::x86_64::*;
+    use std::arch::x86_64::{
+        __m256i, _mm256_abs_epi32, _mm256_add_epi32, _mm256_add_epi64, _mm256_castsi256_si128,
+        _mm256_cvtepu32_epi64, _mm256_extracti128_si256, _mm256_setzero_si256, _mm256_storeu_si256,
+        _mm256_sub_epi32, _mm256_unpackhi_epi32, _mm256_unpackhi_epi64, _mm256_unpacklo_epi32,
+        _mm256_unpacklo_epi64,
+    };
     let mut acc = _mm256_setzero_si256();
     let mut total = 0u64;
     for by in (0..h).step_by(4) {
@@ -517,7 +557,7 @@ unsafe fn satd_avx2<B: Px>(
             let mut d = [0i32; 16];
             for i in 0..4 {
                 for j in 0..4 {
-                    d[i * 4 + j] = a[(by + i) * a_stride + bx + j] as i32
+                    d[i * 4 + j] = i32::from(a[(by + i) * a_stride + bx + j])
                         - b[(by + i) * b_stride + bx + j].get();
                 }
             }
@@ -526,8 +566,8 @@ unsafe fn satd_avx2<B: Px>(
     }
     let mut lanes = [0u64; 4];
     // SAFETY: four 64-bit lanes into four u64s.
-    unsafe { _mm256_storeu_si256(lanes.as_mut_ptr() as *mut __m256i, acc) };
-    (total + lanes.iter().sum::<u64>()) / 2
+    unsafe { _mm256_storeu_si256(lanes.as_mut_ptr().cast::<__m256i>(), acc) };
+    u64::midpoint(total, lanes.iter().sum::<u64>())
 }
 
 #[cfg(target_arch = "aarch64")]
@@ -555,17 +595,21 @@ unsafe fn satd_neon_sum<B: Px>(
     w: usize,
     h: usize,
 ) -> u64 {
-    use std::arch::aarch64::*;
+    use std::arch::aarch64::{
+        int32x4_t, vabsq_s32, vaddq_s32, vaddq_u32, vaddvq_u64, vcombine_s32, vdupq_n_s32,
+        vdupq_n_u64, vget_high_s32, vget_low_s32, vld1_s16, vld1_u16, vld1q_s32, vmovl_s16,
+        vmovl_u16, vpadalq_u32, vreinterpretq_s32_u32, vreinterpretq_u32_s32, vsubq_s32, vtrnq_s32,
+    };
     let load4 = |p: &[B]| -> int32x4_t {
         debug_assert!(p.len() >= 4);
         // SAFETY: four elements; the size of `B` says which they are.
         unsafe {
             if B::SIGNED16 {
-                vmovl_s16(vld1_s16(p.as_ptr() as *const i16))
+                vmovl_s16(vld1_s16(p.as_ptr().cast::<i16>()))
             } else if std::mem::size_of::<B>() == 2 {
-                vreinterpretq_s32_u32(vmovl_u16(vld1_u16(p.as_ptr() as *const u16)))
+                vreinterpretq_s32_u32(vmovl_u16(vld1_u16(p.as_ptr().cast::<u16>())))
             } else {
-                vld1q_s32(p.as_ptr() as *const i32)
+                vld1q_s32(p.as_ptr().cast::<i32>())
             }
         }
     };
@@ -649,7 +693,11 @@ unsafe fn satd8_neon<B: Px>(
     w: usize,
     h: usize,
 ) -> u64 {
-    use std::arch::aarch64::*;
+    use std::arch::aarch64::{
+        vabsq_s16, vaddlvq_u32, vaddq_s16, vaddq_u16, vdupq_n_s16, vdupq_n_u32, vld1q_s16,
+        vld1q_u16, vpadalq_u16, vreinterpretq_s16_s32, vreinterpretq_s16_u16,
+        vreinterpretq_s32_s16, vreinterpretq_u16_s16, vsubq_s16, vtrnq_s16, vtrnq_s32,
+    };
     let mut acc = vdupq_n_u32(0);
     let w8 = w & !7;
     for by in (0..h).step_by(4) {
@@ -665,7 +713,7 @@ unsafe fn satd8_neon<B: Px>(
                 *ri = unsafe {
                     vsubq_s16(
                         vreinterpretq_s16_u16(vld1q_u16(x.as_ptr())),
-                        vld1q_s16(y.as_ptr() as *const i16),
+                        vld1q_s16(y.as_ptr().cast::<i16>()),
                     )
                 };
             }
@@ -733,7 +781,7 @@ mod tests {
         for max in [255u32, 1023, 4095] {
             let a = noise(160 * 136, 1 + max, max);
             let b = noise(160 * 136, 7 + max, max);
-            let bi: Vec<i32> = b.iter().map(|&v| v as i32 - 3).collect();
+            let bi: Vec<i32> = b.iter().map(|&v| i32::from(v) - 3).collect();
             for (w, h) in [
                 (4, 4),
                 (8, 8),

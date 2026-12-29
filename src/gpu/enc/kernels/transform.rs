@@ -8,7 +8,7 @@
 use super::super::av1_dec::{
     Clip, KIND_ADST, KIND_DCT, KIND_IDENTITY, floor_log2, get, kinds, load, own, round2, transform,
 };
-use super::*;
+use super::{Cand, CoefCosts, EncPicture, KIND_INTRA, LEVELS, TxInfo, TxOut, intra_tx_type};
 
 /// The forward transform of `1 << n` values into the first `keep`
 /// coefficients, by the weights of [`Fixed::weights`].
@@ -83,7 +83,8 @@ pub(crate) unsafe fn forward_column(
     while k < h {
         // SAFETY: samples of the block.
         let d = unsafe {
-            *e.est.at(plane, x0 + i, y0 + k) as i32 - *from.add((k * stride + i) as usize) as i32
+            i32::from(*e.est.at(plane, x0 + i, y0 + k))
+                - i32::from(*from.add((k * stride + i) as usize))
         };
         x[(k & 63) as usize] = d as f32;
         k += 1;
@@ -160,11 +161,11 @@ fn end_bits(costs: &CoefCosts, eob: u32) -> u32 {
     } else {
         floor_log2(eob - 1) as u32 + 2
     };
-    let mut r = get(&costs.eob_pt, pt as usize - 1) as u32;
+    let mut r = u32::from(get(&costs.eob_pt, pt as usize - 1));
     if pt >= 3 {
         let rest = eob - ((1 << (pt - 2)) + 1);
         let extra = get(&costs.eob_extra, pt as usize - 3);
-        r += extra[((rest >> (pt - 3)) & 1) as usize] as u32 + 256 * (pt - 3);
+        r += u32::from(extra[((rest >> (pt - 3)) & 1) as usize]) + 256 * (pt - 3);
     }
     r
 }
@@ -178,7 +179,7 @@ fn size_bits(br: &[u16; 4], l: u32) -> u32 {
         let mut k = 0;
         while k < 4 {
             let s = rem.min(3);
-            r += br[s as usize & 3] as u32;
+            r += u32::from(br[s as usize & 3]);
             rem -= s;
             if s < 3 {
                 break;
@@ -224,7 +225,7 @@ fn size_context(level_at: &impl Fn(u32, u32) -> u32, c: u32, row: u32, col: u32)
 /// The context of the last level (`coeff_base_eob`) of `count`.
 #[inline(always)]
 fn end_context(c: u32, count: u32) -> usize {
-    (c != 0) as usize + (c > count / 8) as usize + (c > count / 4) as usize
+    usize::from(c != 0) + usize::from(c > count / 8) + usize::from(c > count / 4)
 }
 
 /// Of a dequantiser's step and a size: what a coefficient is multiplied
@@ -267,7 +268,7 @@ pub(crate) unsafe fn quantise(
             (&raw const (*e.fixed).scan)
                 .cast::<u16>()
                 .add(t.scan as usize),
-            &(*e.costs).coef[(plane > 0) as usize][(level & 3) as usize],
+            &(*e.costs).coef[usize::from(plane > 0)][(level & 3) as usize],
         )
     };
     let (bwl, bhl) = (t.log2w.min(5), t.log2h.min(5));
@@ -275,7 +276,7 @@ pub(crate) unsafe fn quantise(
     let count = tw * th;
     let place = |c: u32| {
         // SAFETY: a place of the block's scan.
-        let p = unsafe { load(scan, c) } as u32;
+        let p = u32::from(unsafe { load(scan, c) });
         (p >> bwl, p & (tw - 1))
     };
     let (dc_q, ac_q) = steps(e, plane);
@@ -303,7 +304,7 @@ pub(crate) unsafe fn quantise(
         c += 1;
     }
     energy *= t.energy * weight;
-    let none = energy + bit * costs.skip[1] as f32;
+    let none = energy + bit * f32::from(costs.skip[1]);
     let mut out = TxOut {
         cost: none,
         zero: energy,
@@ -343,7 +344,7 @@ pub(crate) unsafe fn quantise(
         let zero = if is_last {
             f32::MAX
         } else {
-            dropped + bit * base[0] as f32
+            dropped + bit * f32::from(base[0])
         };
         let (mut cost, mut chosen, mut as_last) = (zero, 0u32, 0f32);
         if nearest > 0 {
@@ -356,8 +357,8 @@ pub(crate) unsafe fn quantise(
             let mut tries = 0;
             while l > 0 && tries < 2 {
                 let r = size_bits(&br, l);
-                let here = base[l.min(3) as usize] as f32;
-                let end = base_end[l.min(3) as usize - 1] as f32;
+                let here = f32::from(base[l.min(3) as usize]);
+                let end = f32::from(base_end[l.min(3) as usize - 1]);
                 let d = v - l as f32;
                 let j = d * d * unit + bit * (r as f32 + if is_last { end } else { here });
                 if j < cost {
@@ -381,7 +382,7 @@ pub(crate) unsafe fn quantise(
         past += cost - dropped;
     }
     // `past` is now over every coefficient: what they cost over being zero.
-    let coded = energy + past + best.0 + bit * costs.skip[0] as f32;
+    let coded = energy + past + best.0 + bit * f32::from(costs.skip[0]);
     if coded < none {
         out.cost = coded;
         out.eob = best.1;
@@ -451,7 +452,7 @@ pub(crate) unsafe fn part_levels(e: &EncPicture, l: &Lines) {
             (&raw const (*e.fixed).scan)
                 .cast::<u16>()
                 .add(t.scan as usize),
-            &(*e.costs).coef[(plane > 0) as usize][(l.level & 3) as usize],
+            &(*e.costs).coef[usize::from(plane > 0)][(l.level & 3) as usize],
         )
     };
     let (bwl, bhl) = (t.log2w.min(5), t.log2h.min(5));
@@ -474,7 +475,7 @@ pub(crate) unsafe fn part_levels(e: &EncPicture, l: &Lines) {
     while c < l.first + l.count {
         // SAFETY: a place of the block's scan, and its coefficient.
         let (p, f) = unsafe {
-            let p = load(scan, c) as u32;
+            let p = u32::from(load(scan, c));
             (
                 p,
                 *coef.add((p >> bwl) as usize * stride + (p & (tw - 1)) as usize),
@@ -487,7 +488,7 @@ pub(crate) unsafe fn part_levels(e: &EncPicture, l: &Lines) {
         let v = f.abs() * inv;
         let dropped = v * v * unit;
         let base = get(&costs.base, context(t, &level_at, c, row, col));
-        let (mut cost, mut chosen, mut as_last) = (dropped + bit * base[0] as f32, 0u32, 0f32);
+        let (mut cost, mut chosen, mut as_last) = (dropped + bit * f32::from(base[0]), 0u32, 0f32);
         let nearest = ((v + 0.5) as i32).min(LARGEST) as u32;
         if nearest > 0 {
             let base_end = get(&costs.base_eob, end_context(c, tw * th));
@@ -498,12 +499,12 @@ pub(crate) unsafe fn part_levels(e: &EncPicture, l: &Lines) {
             };
             let mut k = nearest;
             while k > 0 && k + 2 > nearest {
-                let here = base[k.min(3) as usize] as f32;
+                let here = f32::from(base[k.min(3) as usize]);
                 let d = v - k as f32;
                 let j = d * d * unit + bit * (size_bits(&br, k) as f32 + here);
                 if j < cost {
                     (cost, chosen) = (j, k);
-                    as_last = bit * (base_end[k.min(3) as usize - 1] as f32 - here);
+                    as_last = bit * (f32::from(base_end[k.min(3) as usize - 1]) - here);
                 }
                 k -= 1;
             }
@@ -557,7 +558,7 @@ unsafe fn part(e: &EncPicture, l: &Lines, i: u32) -> *mut u32 {
 #[inline(always)]
 pub(crate) unsafe fn ending(e: &EncPicture, l: &Lines) -> TxOut {
     // SAFETY: the table.
-    let costs = unsafe { &(*e.costs).coef[(l.plane > 0) as usize][(l.level & 3) as usize] };
+    let costs = unsafe { &(*e.costs).coef[usize::from(l.plane > 0)][(l.level & 3) as usize] };
     let bit = e.lambda / 256.0;
     let coefs = 1u32 << (l.t.log2w.min(5) + l.t.log2h.min(5));
     let parts = (1u32 << (2 * l.level)).min(coefs);
@@ -577,8 +578,8 @@ pub(crate) unsafe fn ending(e: &EncPicture, l: &Lines) -> TxOut {
         energy += f32::from_bits(all);
         i += 1;
     }
-    let none = energy + bit * costs.skip[1] as f32;
-    let coded = energy + best.0 + bit * costs.skip[0] as f32;
+    let none = energy + bit * f32::from(costs.skip[1]);
+    let coded = energy + best.0 + bit * f32::from(costs.skip[0]);
     let some = best.1 != 0 && coded < none;
     TxOut {
         cost: if some { coded } else { none },
@@ -616,7 +617,7 @@ pub(crate) unsafe fn keep_row(e: &EncPicture, l: &Lines, i: u32, eob: u32) {
         let rank = (&raw const (*e.fixed).rank).cast::<u16>();
         let mut k = 0;
         while k < 1u32 << bwl {
-            let c = load(rank, l.t.scan + (i << bwl) + k) as u32;
+            let c = u32::from(load(rank, l.t.scan + (i << bwl) + k));
             *to.add(k as usize) = if c < eob {
                 *from.add(k as usize) as i16
             } else {
@@ -656,13 +657,13 @@ pub(crate) unsafe fn inverse_row(
         let to = get(&e.coef, plane).add(at).cast::<i32>();
         let mut j = 0;
         while j < w.min(32) {
-            let l = *lev.add(j as usize) as i32;
+            let l = i32::from(*lev.add(j as usize));
             if l != 0 {
                 let q = if i == 0 && j == 0 { dc_q } else { ac_q };
                 let m = ((l.unsigned_abs().wrapping_mul(q) & 0xFF_FFFF) >> t.q_shift) as i32;
                 let v = (if l < 0 { -m } else { m }).clip(-limit, limit - 1);
                 x[(j & 63) as usize] = if rect {
-                    ((v as i64 * 2896 + 2048) >> 12) as i32
+                    ((i64::from(v) * 2896 + 2048) >> 12) as i32
                 } else {
                     v
                 };
@@ -717,7 +718,7 @@ pub(crate) unsafe fn inverse_column(
         j = 0;
         while j < h {
             let to = e.pic.at(plane, x0 + i, y0 + j);
-            *to = (*to as i32 + round2(x[(j & 63) as usize], 4)).clip(0, max) as u16;
+            *to = (i32::from(*to) + round2(x[(j & 63) as usize], 4)).clip(0, max) as u16;
             j += 1;
         }
     }
@@ -779,7 +780,7 @@ pub(crate) unsafe fn lines_of(
     let n = 1u32 << level;
     let (bx, by) = (ux & !(n - 1), uy & !(n - 1));
     // SAFETY: the table.
-    let t = unsafe { &(*e.fixed).tx[(plane > 0) as usize][(level & 3) as usize] };
+    let t = unsafe { &(*e.fixed).tx[usize::from(plane > 0)][(level & 3) as usize] };
     let lines = per(t);
     let share = (lines >> (2 * level)).max(1);
     let first = ((uy - by) * n + ux - bx) * share;
@@ -862,8 +863,8 @@ pub unsafe fn av1_enc_quantise(e: &EncPicture, item: u32) {
             let mut i = 0;
             while i < w * h {
                 let (x, y) = (i % w, i / w);
-                let d = *e.est.at(l.plane, l.at[0] + x, l.at[1] + y) as i32
-                    - *from.add((y * get(&e.stride, l.plane) + x) as usize) as i32;
+                let d = i32::from(*e.est.at(l.plane, l.at[0] + x, l.at[1] + y))
+                    - i32::from(*from.add((y * get(&e.stride, l.plane) + x) as usize));
                 s += (d * d) as f32;
                 i += 1;
             }
@@ -892,7 +893,7 @@ unsafe fn final_item(e: &EncPicture, item: u32, per: fn(&TxInfo) -> u32) -> Opti
     let (ux, uy) = e.place(u);
     // SAFETY: a unit of the grid.
     unsafe {
-        let level = (load(e.map, u) as u32).min(3);
+        let level = u32::from(load(e.map, u)).min(3);
         let first = !((1u32 << level) - 1);
         if plane >= e.pic.num_planes || !e.fits(level, ux & first, uy & first) {
             return None;

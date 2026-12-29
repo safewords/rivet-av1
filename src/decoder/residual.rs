@@ -40,19 +40,40 @@
 //! the rest of the tile's from its first transform block on, are read by
 //! `symbol::ReferenceSymbolDecoder` (8.2 as written) alongside it.
 
-use crate::Result;
-use crate::consts::*;
+use crate::consts::{
+    ADST_FLIPADST, BLOCK_64X64, BR_CDF_SIZE, COEFF_BASE_RANGE, DC_PRED, DCT_DCT, DCT_FLIPADST,
+    FLIPADST_ADST, FLIPADST_DCT, FLIPADST_FLIPADST, H_ADST, H_DCT, H_FLIPADST, IDTX, MI_SIZE,
+    MI_SIZE_LOG2, NUM_BASE_LEVELS, SEG_LVL_ALT_Q, SIG_REF_DIFF_OFFSET_NUM, TX_4X4, TX_4X8, TX_4X16,
+    TX_8X4, TX_8X8, TX_8X16, TX_8X32, TX_16X4, TX_16X8, TX_16X16, TX_16X32, TX_16X64, TX_32X8,
+    TX_32X16, TX_32X32, TX_32X64, TX_64X16, TX_64X32, TX_64X64, TX_CLASS_2D, TX_CLASS_HORIZ,
+    TX_CLASS_VERT, TX_SET_DCTONLY, TX_SET_INTER_1, TX_SET_INTER_2, TX_SET_INTER_3, TX_SET_INTRA_1,
+    TX_SET_INTRA_2, TX_SIZES_ALL, UV_CFL_PRED, V_ADST, V_DCT, V_FLIPADST, block_height,
+    block_width, clip3, round2_64,
+};
 use crate::decoder::CoefficientReader;
 use crate::decoder::record::Pass;
 use crate::decoder::tile::{TileDecoder, find_tx_size};
 use crate::dsp::itx::inverse_transform_2d;
 #[cfg(feature = "encoder")]
 use crate::symbol::{Coder, CostCounter, SymbolSink};
-use crate::tables::*;
+use crate::tables::{
+    AC_QLOOKUP, ADJUSTED_TX_SIZE, COEFF_BASE_CTX_OFFSET, COEFF_BASE_POS_CTX_OFFSET, DC_QLOOKUP,
+    DEFAULT_SCAN_4X4, DEFAULT_SCAN_4X8, DEFAULT_SCAN_4X16, DEFAULT_SCAN_8X4, DEFAULT_SCAN_8X8,
+    DEFAULT_SCAN_8X16, DEFAULT_SCAN_8X32, DEFAULT_SCAN_16X4, DEFAULT_SCAN_16X8, DEFAULT_SCAN_16X16,
+    DEFAULT_SCAN_16X32, DEFAULT_SCAN_32X8, DEFAULT_SCAN_32X16, DEFAULT_SCAN_32X32,
+    FILTER_INTRA_MODE_TO_INTRA_DIR, MAG_REF_OFFSET_WITH_TX_CLASS, MAX_TX_SIZE_RECT, MCOL_SCAN_4X4,
+    MCOL_SCAN_4X8, MCOL_SCAN_4X16, MCOL_SCAN_8X4, MCOL_SCAN_8X8, MCOL_SCAN_8X16, MCOL_SCAN_16X4,
+    MCOL_SCAN_16X8, MCOL_SCAN_16X16, MODE_TO_TXFM, MROW_SCAN_4X4, MROW_SCAN_4X8, MROW_SCAN_4X16,
+    MROW_SCAN_8X4, MROW_SCAN_8X8, MROW_SCAN_8X16, MROW_SCAN_16X4, MROW_SCAN_16X8, MROW_SCAN_16X16,
+    NUM_4X4_BLOCKS_HIGH, NUM_4X4_BLOCKS_WIDE, QM_OFFSET, QUANTIZER_MATRIX, SIG_REF_DIFF_OFFSET,
+    TX_HEIGHT, TX_HEIGHT_LOG2, TX_SIZE_SQR, TX_SIZE_SQR_UP, TX_TYPE_IN_SET_INTER,
+    TX_TYPE_IN_SET_INTRA, TX_TYPE_INTER_INV_SET1, TX_TYPE_INTER_INV_SET2, TX_TYPE_INTER_INV_SET3,
+    TX_TYPE_INTRA_INV_SET1, TX_TYPE_INTRA_INV_SET2, TX_WIDTH, TX_WIDTH_LOG2,
+};
 
 impl TileDecoder<'_, '_> {
     /// `residual()`.
-    pub(crate) fn residual(&mut self) -> Result<()> {
+    pub(crate) fn residual(&mut self) {
         let sb_mask = if self.f.seq.use_128x128_superblock {
             31
         } else {
@@ -87,7 +108,7 @@ impl TileDecoder<'_, '_> {
                     let base_x = (mi_col_chunk >> sub_x) * MI_SIZE;
                     let base_y = (mi_row_chunk >> sub_y) * MI_SIZE;
                     if self.b.is_inter && !self.b.lossless && plane == 0 {
-                        self.transform_tree(base_x, base_y, num4x4_w * 4, num4x4_h * 4)?;
+                        self.transform_tree(base_x, base_y, num4x4_w * 4, num4x4_h * 4);
                     } else {
                         let base_x_block = (self.b.mi_col >> sub_x) * MI_SIZE;
                         let base_y_block = (self.b.mi_row >> sub_y) * MI_SIZE;
@@ -102,7 +123,7 @@ impl TileDecoder<'_, '_> {
                                     tx_sz,
                                     x + ((chunk_x << 4) >> sub_x),
                                     y + ((chunk_y << 4) >> sub_y),
-                                )?;
+                                );
                                 x += step_x;
                             }
                             y += step_y;
@@ -111,7 +132,6 @@ impl TileDecoder<'_, '_> {
                 }
             }
         }
-        Ok(())
     }
 
     /// `transform_block()`.
@@ -123,7 +143,7 @@ impl TileDecoder<'_, '_> {
         tx_sz: usize,
         x: usize,
         y: usize,
-    ) -> Result<()> {
+    ) {
         let start_x = base_x + 4 * x;
         let start_y = base_y + 4 * y;
         let (sub_x, sub_y) = self.f.plane_ss(plane);
@@ -141,7 +161,7 @@ impl TileDecoder<'_, '_> {
         let max_x = (self.f.mi_cols * MI_SIZE) >> sub_x;
         let max_y = (self.f.mi_rows * MI_SIZE) >> sub_y;
         if start_x >= max_x || start_y >= max_y {
-            return Ok(());
+            return;
         }
         if !self.b.is_inter && !matches!(self.pass, Pass::Parse | Pass::Write) {
             if (plane == 0 && self.b.palette_size_y > 0)
@@ -246,15 +266,14 @@ impl TileDecoder<'_, '_> {
                 }
             }
         }
-        Ok(())
     }
 
     /// `transform_tree()`.
-    fn transform_tree(&mut self, start_x: usize, start_y: usize, w: usize, h: usize) -> Result<()> {
+    fn transform_tree(&mut self, start_x: usize, start_y: usize, w: usize, h: usize) {
         let max_x = self.f.mi_cols * MI_SIZE;
         let max_y = self.f.mi_rows * MI_SIZE;
         if start_x >= max_x || start_y >= max_y {
-            return Ok(());
+            return;
         }
         let row = start_y >> MI_SIZE_LOG2;
         let col = start_x >> MI_SIZE_LOG2;
@@ -263,20 +282,19 @@ impl TileDecoder<'_, '_> {
         let luma_h = TX_HEIGHT[luma_tx_sz];
         if w <= luma_w && h <= luma_h {
             let tx_sz = find_tx_size(w, h);
-            self.transform_block(0, start_x, start_y, tx_sz, 0, 0)?;
+            self.transform_block(0, start_x, start_y, tx_sz, 0, 0);
         } else if w > h {
-            self.transform_tree(start_x, start_y, w / 2, h)?;
-            self.transform_tree(start_x + w / 2, start_y, w / 2, h)?;
+            self.transform_tree(start_x, start_y, w / 2, h);
+            self.transform_tree(start_x + w / 2, start_y, w / 2, h);
         } else if w < h {
-            self.transform_tree(start_x, start_y, w, h / 2)?;
-            self.transform_tree(start_x, start_y + h / 2, w, h / 2)?;
+            self.transform_tree(start_x, start_y, w, h / 2);
+            self.transform_tree(start_x, start_y + h / 2, w, h / 2);
         } else {
-            self.transform_tree(start_x, start_y, w / 2, h / 2)?;
-            self.transform_tree(start_x + w / 2, start_y, w / 2, h / 2)?;
-            self.transform_tree(start_x, start_y + h / 2, w / 2, h / 2)?;
-            self.transform_tree(start_x + w / 2, start_y + h / 2, w / 2, h / 2)?;
+            self.transform_tree(start_x, start_y, w / 2, h / 2);
+            self.transform_tree(start_x + w / 2, start_y, w / 2, h / 2);
+            self.transform_tree(start_x, start_y + h / 2, w / 2, h / 2);
+            self.transform_tree(start_x + w / 2, start_y + h / 2, w / 2, h / 2);
         }
-        Ok(())
     }
 
     /// `get_tx_size( plane, txSz )`.
@@ -451,6 +469,16 @@ impl TileDecoder<'_, '_> {
         start_y: usize,
         tx_sz: usize,
     ) -> (usize, Option<(usize, usize)>) {
+        type Ctx = [Vec<u8>; 4];
+        fn contexts(t: &TileDecoder, plane: usize, x: (usize, usize), y: (usize, usize)) -> Ctx {
+            [
+                t.above_level_ctx[plane][x.0..x.0 + x.1].to_vec(),
+                t.above_dc_ctx[plane][x.0..x.0 + x.1].to_vec(),
+                t.left_level_ctx[plane][y.0..y.0 + y.1].to_vec(),
+                t.left_dc_ctx[plane][y.0..y.0 + y.1].to_vec(),
+            ]
+        }
+
         if self.sd.encoding() || self.coeff_reader == CoefficientReader::Reference {
             return (self.coeffs_shared(plane, start_x, start_y, tx_sz), None);
         }
@@ -464,15 +492,6 @@ impl TileDecoder<'_, '_> {
         self.sd.check_against_reference();
         let (x4, y4) = (start_x >> 2, start_y >> 2);
         let (w4, h4) = (TX_WIDTH[tx_sz] >> 2, TX_HEIGHT[tx_sz] >> 2);
-        type Ctx = [Vec<u8>; 4];
-        fn contexts(t: &TileDecoder, plane: usize, x: (usize, usize), y: (usize, usize)) -> Ctx {
-            [
-                t.above_level_ctx[plane][x.0..x.0 + x.1].to_vec(),
-                t.above_dc_ctx[plane][x.0..x.0 + x.1].to_vec(),
-                t.left_level_ctx[plane][y.0..y.0 + y.1].to_vec(),
-                t.left_dc_ctx[plane][y.0..y.0 + y.1].to_vec(),
-            ]
-        }
         let sd0 = self.sd.dec().clone();
         let cdf0 = self.cdf.clone();
         let ctx0 = contexts(self, plane, (x4, w4), (y4, h4));
@@ -517,7 +536,7 @@ impl TileDecoder<'_, '_> {
         let w4 = TX_WIDTH[tx_sz] >> 2;
         let h4 = TX_HEIGHT[tx_sz] >> 2;
         let tx_sz_ctx = (TX_SIZE_SQR[tx_sz] + TX_SIZE_SQR_UP[tx_sz] + 1) >> 1;
-        let ptype = (plane > 0) as usize;
+        let ptype = usize::from(plane > 0);
         let seg_eob: usize = if tx_sz == TX_16X64 || tx_sz == TX_64X16 {
             512
         } else {
@@ -545,7 +564,7 @@ impl TileDecoder<'_, '_> {
             self.plane_tx_type = self.compute_tx_type(plane, tx_sz, x4, y4);
             let eob_multisize = TX_WIDTH_LOG2[tx_sz].min(5) + TX_HEIGHT_LOG2[tx_sz].min(5) - 4;
             let tx_class = get_tx_class(self.plane_tx_type);
-            let ectx = if tx_class == TX_CLASS_2D { 0 } else { 1 };
+            let ectx = usize::from(tx_class != TX_CLASS_2D);
             // The context of the DC sign looks at the neighbouring blocks,
             // not at this one: taken before the decoder is borrowed.
             let dc_ctx = self.dc_sign_ctx(plane, x4, y4, w4, h4);
@@ -629,11 +648,11 @@ impl TileDecoder<'_, '_> {
             if eob > 1 {
                 let e = map[0] as usize;
                 let around = &pass.levels[e & MAP_LPOS..];
-                let mag: u32 = near.iter().map(|&o| around[o] as u32).sum();
+                let mag: u32 = near.iter().map(|&o| u32::from(around[o])).sum();
                 let ctx = coeff_base_ctx_of(tx_sz, tx_class, 0, 0, mag);
                 let base = pass.d.read_symbol_fixed(cdf_of(pass.cdf_base, 5 * ctx));
                 pass.level(e, base);
-                nonzero[0] |= (base != 0) as u64;
+                nonzero[0] |= u64::from(base != 0);
             }
             let LevelPass { mut d, quant, .. } = pass;
             // The signs and the Golomb parts, in scan order: only a
@@ -704,7 +723,7 @@ impl TileDecoder<'_, '_> {
         let w4 = TX_WIDTH[tx_sz] >> 2;
         let h4 = TX_HEIGHT[tx_sz] >> 2;
         let tx_sz_ctx = (TX_SIZE_SQR[tx_sz] + TX_SIZE_SQR_UP[tx_sz] + 1) >> 1;
-        let ptype = (plane > 0) as usize;
+        let ptype = usize::from(plane > 0);
         let seg_eob: usize = if tx_sz == TX_16X64 || tx_sz == TX_64X16 {
             512
         } else {
@@ -726,7 +745,7 @@ impl TileDecoder<'_, '_> {
         let ctx = self.all_zero_ctx(plane, tx_sz, x4, y4, w4, h4);
         let all_zero = self.sd.symbol(
             &mut self.cdf.txb_skip[tx_sz_ctx][ctx],
-            (target_eob == 0) as usize,
+            usize::from(target_eob == 0),
         ) != 0;
         if all_zero {
             if plane == 0 {
@@ -740,7 +759,7 @@ impl TileDecoder<'_, '_> {
             let scan = self.get_scan(tx_sz);
             let eob_multisize = TX_WIDTH_LOG2[tx_sz].min(5) + TX_HEIGHT_LOG2[tx_sz].min(5) - 4;
             let tx_class = get_tx_class(self.plane_tx_type);
-            let ectx = if tx_class == TX_CLASS_2D { 0 } else { 1 };
+            let ectx = usize::from(tx_class != TX_CLASS_2D);
             let t_pt = if target_eob <= 2 {
                 target_eob
             } else {
@@ -877,10 +896,10 @@ impl TileDecoder<'_, '_> {
             let sign = if self.quant[pos] != 0 {
                 if c == 0 {
                     let ctx = self.dc_sign_ctx(plane, x4, y4, w4, h4);
-                    let p = (self.enc_coef(pos) < 0) as usize;
+                    let p = usize::from(self.enc_coef(pos) < 0);
                     self.sd.symbol(&mut self.cdf.dc_sign[ptype][ctx], p) as u32
                 } else {
-                    self.sd.literal(1, (self.enc_coef(pos) < 0) as u32)
+                    self.sd.literal(1, u32::from(self.enc_coef(pos) < 0))
                 }
             } else {
                 0
@@ -892,7 +911,7 @@ impl TileDecoder<'_, '_> {
                 let mut length = 0;
                 loop {
                     length += 1;
-                    let golomb_length_bit = self.sd.literal(1, (length == glen) as u32);
+                    let golomb_length_bit = self.sd.literal(1, u32::from(length == glen));
                     if golomb_length_bit != 0 {
                         break;
                     }
@@ -904,7 +923,7 @@ impl TileDecoder<'_, '_> {
                 for i in (0..length - 1).rev() {
                     x = (x << 1) | self.sd.literal(1, (gx >> i) & 1);
                 }
-                self.quant[pos] = (x as u64 + (COEFF_BASE_RANGE + NUM_BASE_LEVELS) as u64)
+                self.quant[pos] = (u64::from(x) + u64::from(COEFF_BASE_RANGE + NUM_BASE_LEVELS))
                     .min(i32::MAX as u64) as i32;
             }
             if pos == 0 && self.quant[pos] > 0 {
@@ -1032,7 +1051,7 @@ impl TileDecoder<'_, '_> {
             } else if top == 0 && left == 0 {
                 1
             } else if top == 0 || left == 0 {
-                2 + (top.max(left) > 3) as usize
+                2 + usize::from(top.max(left) > 3)
             } else if top.max(left) <= 3 {
                 4
             } else if top.min(left) <= 3 {
@@ -1055,7 +1074,7 @@ impl TileDecoder<'_, '_> {
                     left |= self.left_dc_ctx[plane][y4 + i];
                 }
             }
-            let mut ctx = (above != 0) as usize + (left != 0) as usize;
+            let mut ctx = usize::from(above != 0) + usize::from(left != 0);
             ctx += 7;
             if bw * bh > w * h {
                 ctx += 3;
@@ -1171,12 +1190,10 @@ impl TileDecoder<'_, '_> {
                 }
             }
         }
-        if dc_sign < 0 {
-            1
-        } else if dc_sign > 0 {
-            2
-        } else {
-            0
+        match dc_sign.cmp(&0) {
+            std::cmp::Ordering::Less => 1,
+            std::cmp::Ordering::Greater => 2,
+            std::cmp::Ordering::Equal => 0,
         }
     }
 
@@ -1229,8 +1246,8 @@ impl TileDecoder<'_, '_> {
             _ => (self.f.hdr.delta_q_v_dc, self.f.hdr.delta_q_v_ac),
         };
         let bdi = ((bd - 8) >> 1) as usize;
-        let dc_q = DC_QLOOKUP[bdi][clip3(0, 255, qindex + dc_delta) as usize] as i64;
-        let ac_q = AC_QLOOKUP[bdi][clip3(0, 255, qindex + ac_delta) as usize] as i64;
+        let dc_q = i64::from(DC_QLOOKUP[bdi][clip3(0, 255, qindex + dc_delta) as usize]);
+        let ac_q = i64::from(AC_QLOOKUP[bdi][clip3(0, 255, qindex + ac_delta) as usize]);
         let qm_level = if self.f.hdr.using_qmatrix {
             self.f.hdr.seg_qm_level[plane][self.b.segment_id]
         } else {
@@ -1242,7 +1259,7 @@ impl TileDecoder<'_, '_> {
         let mut ac = false;
         for i in 0..th {
             for j in 0..tw {
-                let coef = self.quant[i * tw + j] as i64;
+                let coef = i64::from(self.quant[i * tw + j]);
                 if coef == 0 {
                     dq[i * 64 + j] = 0;
                     continue;
@@ -1250,8 +1267,10 @@ impl TileDecoder<'_, '_> {
                 ac |= (i | j) != 0;
                 let q = if i == 0 && j == 0 { dc_q } else { ac_q };
                 let q2 = if use_qm {
-                    let m = QUANTIZER_MATRIX[qm_level as usize][(plane > 0) as usize]
-                        [QM_OFFSET[tx_sz] + i * tw + j] as i64;
+                    let m = i64::from(
+                        QUANTIZER_MATRIX[qm_level as usize][usize::from(plane > 0)]
+                            [QM_OFFSET[tx_sz] + i * tw + j],
+                    );
                     round2_64(q * m, 5)
                 } else {
                     q
@@ -1275,8 +1294,8 @@ impl TileDecoder<'_, '_> {
         {
             // Only the DC coefficient: one value for each row of the block.
             for (i, &r) in col[..h].iter().enumerate() {
-                for o in cur.data[(y + i) * stride + x..][..w].iter_mut() {
-                    *o = (*o as i32 + r).clamp(0, maxv) as u16;
+                for o in &mut cur.data[(y + i) * stride + x..][..w] {
+                    *o = (i32::from(*o) + r).clamp(0, maxv) as u16;
                 }
             }
             return;
@@ -1294,11 +1313,11 @@ impl TileDecoder<'_, '_> {
             let row = &mut cur.data[(y + yy) * stride + x..][..w];
             if flip_lr {
                 for (o, &r) in row.iter_mut().rev().zip(res) {
-                    *o = (*o as i32 + r).clamp(0, maxv) as u16;
+                    *o = (i32::from(*o) + r).clamp(0, maxv) as u16;
                 }
             } else {
                 for (o, &r) in row.iter_mut().zip(res) {
-                    *o = (*o as i32 + r).clamp(0, maxv) as u16;
+                    *o = (i32::from(*o) + r).clamp(0, maxv) as u16;
                 }
             }
         }
@@ -1325,7 +1344,7 @@ impl TileDecoder<'_, '_> {
             dc_q: DC_QLOOKUP[bdi][clip3(0, 255, qindex + dc_delta) as usize] as u32,
             ac_q: AC_QLOOKUP[bdi][clip3(0, 255, qindex + ac_delta) as usize] as u32,
             qm: (self.f.hdr.using_qmatrix && t < IDTX && qm_level < 15).then(|| {
-                &QUANTIZER_MATRIX[qm_level as usize][(plane > 0) as usize][QM_OFFSET[tx_sz]..]
+                &QUANTIZER_MATRIX[qm_level as usize][usize::from(plane > 0)][QM_OFFSET[tx_sz]..]
             }),
             shift: match tx_sz {
                 TX_32X32 | TX_16X32 | TX_32X16 | TX_16X64 | TX_64X16 => 1,
@@ -1388,13 +1407,12 @@ impl TileDecoder<'_, '_> {
             DCT_FLIPADST | ADST_FLIPADST | H_FLIPADST | FLIPADST_FLIPADST
         );
         // `Dequant`, unless the coefficient reader left it.
-        let (rows, cols) = match dequantised {
-            Some(reach) => reach,
-            None => {
-                let scan = &scan_for(tx_sz, t)[..eob];
-                self.dequantiser(plane, tx_sz)
-                    .scan(&self.quant, scan, &mut self.dequant)
-            }
+        let (rows, cols) = if let Some(reach) = dequantised {
+            reach
+        } else {
+            let scan = &scan_for(tx_sz, t)[..eob];
+            self.dequantiser(plane, tx_sz)
+                .scan(&self.quant, scan, &mut self.dequant)
         };
         let maxv = (1i32 << bd) - 1;
         let cur = &mut self.f.cur.planes[plane];
@@ -1406,8 +1424,8 @@ impl TileDecoder<'_, '_> {
         {
             // Only the DC coefficient: one value for each row of the block.
             for (i, &r) in col[..h].iter().enumerate() {
-                for o in cur.data[(y + i) * stride + x..][..w].iter_mut() {
-                    *o = (*o as i32 + r).clamp(0, maxv) as u16;
+                for o in &mut cur.data[(y + i) * stride + x..][..w] {
+                    *o = (i32::from(*o) + r).clamp(0, maxv) as u16;
                 }
             }
             return;
@@ -1425,11 +1443,11 @@ impl TileDecoder<'_, '_> {
             let row = &mut cur.data[(y + yy) * stride + x..][..w];
             if flip_lr {
                 for (o, &r) in row.iter_mut().rev().zip(res) {
-                    *o = (*o as i32 + r).clamp(0, maxv) as u16;
+                    *o = (i32::from(*o) + r).clamp(0, maxv) as u16;
                 }
             } else {
                 for (o, &r) in row.iter_mut().zip(res) {
-                    *o = (*o as i32 + r).clamp(0, maxv) as u16;
+                    *o = (i32::from(*o) + r).clamp(0, maxv) as u16;
                 }
             }
         }
@@ -1458,7 +1476,7 @@ impl Dequantiser<'_> {
     /// coefficient and where the inverse transform may read, which takes
     /// whole groups of eight rows.
     fn clear(&self, dq: &mut [i32; 64 * 64]) {
-        for row in dq.as_chunks_mut::<64>().0[..self.th.next_multiple_of(8)].iter_mut() {
+        for row in &mut dq.as_chunks_mut::<64>().0[..self.th.next_multiple_of(8)] {
             row[..self.tw].fill(0);
         }
     }
@@ -1470,7 +1488,7 @@ impl Dequantiser<'_> {
         use core::hint::select_unpredictable as select;
         let q = select(pos == 0, self.dc_q, self.ac_q);
         let q = match self.qm {
-            Some(m) => (q * m[pos] as u32 + 16) >> 5,
+            Some(m) => (q * u32::from(m[pos]) + 16) >> 5,
             None => q,
         };
         // `( Abs( coef * q ) & 0xFFFFFF ) / dqDenom` with the sign back:
@@ -1786,9 +1804,9 @@ fn write_levels<S: SymbolSink>(
         }
         let negative = coefs[pos] < 0;
         if c == 0 {
-            e.symbol(&mut cdf.dc_sign[ptype][dc_ctx], negative as usize);
+            e.symbol(&mut cdf.dc_sign[ptype][dc_ctx], usize::from(negative));
         } else {
-            e.bool(negative as u32);
+            e.bool(u32::from(negative));
         }
         if level > (NUM_BASE_LEVELS + COEFF_BASE_RANGE) as i32 {
             // x = level - 14, as Exp-Golomb: its length less one in
@@ -1796,13 +1814,13 @@ fn write_levels<S: SymbolSink>(
             let gx = coefs[pos].unsigned_abs().max(15) - 14;
             let glen = crate::bits::floor_log2(gx) + 1;
             for k in 1..=glen {
-                e.bool((k == glen) as u32);
+                e.bool(u32::from(k == glen));
             }
             for k in (0..glen - 1).rev() {
                 e.bool((gx >> k) & 1);
             }
-            level = (gx as u64 + (COEFF_BASE_RANGE + NUM_BASE_LEVELS) as u64).min(i32::MAX as u64)
-                as i32;
+            level = (u64::from(gx) + u64::from(COEFF_BASE_RANGE + NUM_BASE_LEVELS))
+                .min(i32::MAX as u64) as i32;
         }
         if pos == 0 {
             dc_category = if negative { 1 } else { 2 };
@@ -1999,8 +2017,8 @@ impl LevelPass<'_, '_> {
             let i = MAG_CDF[mag & 15] as usize + ((e >> MAP_CDF_SHIFT) & MAP_CDF);
             let base = self.d.read_symbol_fixed(cdf_of(self.cdf_base, i));
             self.level(e, base);
-            word |= ((base != 0) as u64) << (c & 63);
-            if c & 63 == 0 {
+            word |= u64::from(base != 0) << (c & 63);
+            if c.is_multiple_of(64) {
                 nonzero[c >> 6] |= word;
                 word = 0;
             }
@@ -2066,7 +2084,7 @@ fn level_golomb(d: &mut crate::symbol::SymbolDecoder, level: u32) -> u32 {
     for _ in 0..length - 1 {
         x = (x << 1) | d.read_bool();
     }
-    (x as u64 + (COEFF_BASE_RANGE + NUM_BASE_LEVELS) as u64).min(i32::MAX as u64) as u32
+    (u64::from(x) + u64::from(COEFF_BASE_RANGE + NUM_BASE_LEVELS)).min(i32::MAX as u64) as u32
 }
 
 /// `get_coeff_base_ctx()` with `isEob` set, rebased for `coeff_base_eob`.
@@ -2225,16 +2243,16 @@ mod tests {
                     let (rows, cols) = d.scan(&quant, &scan[..eob], &mut dq);
                     for i in 0..th {
                         for j in 0..tw {
-                            let coef = quant[i * tw + j] as i64;
-                            let q = if i == 0 && j == 0 { dc_q } else { ac_q } as i64;
+                            let coef = i64::from(quant[i * tw + j]);
+                            let q = i64::from(if i == 0 && j == 0 { dc_q } else { ac_q });
                             let q2 = match qm {
-                                Some(m) => round2_64(q * m[i * tw + j] as i64, 5),
+                                Some(m) => round2_64(q * i64::from(m[i * tw + j]), 5),
                                 None => q,
                             };
                             let v = coef * q2;
                             let mag = (v.abs() & 0xFFFFFF) >> shift;
                             let v = if v < 0 { -mag } else { mag };
-                            let want = v.clamp(-(lim as i64), lim as i64 - 1) as i32;
+                            let want = v.clamp(-i64::from(lim), i64::from(lim) - 1) as i32;
                             let at = format!("size {tx_sz} type {t} case {case} at ({i}, {j})");
                             assert_eq!(dq[i * 64 + j], want, "{at}");
                             assert!(coef == 0 || (i < rows && j < cols), "{at}: outside");

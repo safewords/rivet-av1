@@ -1,7 +1,7 @@
 //! An AV1 decoder and encoder.
 //!
 //! Rust, no C, no system libraries, no build script. Written from the AV1
-//! Bitstream & Decoding Process Specification (AOMedia) — the syntax of
+//! Bitstream & Decoding Process Specification (`AOMedia`) — the syntax of
 //! its section 5, the decoding process of section 7, the parsing process of
 //! section 8 and the tables of section 9 — and not translated from any
 //! other implementation.

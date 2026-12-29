@@ -47,7 +47,7 @@ impl Plane {
         let mut v = Vec::with_capacity(w * h);
         for y in 0..h as u32 {
             for x in 0..w as u32 {
-                v.push(frame.sample(p, x, y) as f64);
+                v.push(f64::from(frame.sample(p, x, y)));
             }
         }
         Plane { w, h, v }
@@ -237,7 +237,7 @@ fn fit_ar(r: &[f64], w: usize, h: usize, mask: &[bool]) -> Vec<i32> {
     let c = solve(&mut a, &mut b, n);
     let quantise = |damp: f64| -> Vec<i32> {
         c.iter()
-            .map(|v| ((v * damp * (1 << AR_SHIFT) as f64).round() as i32).clamp(-127, 127))
+            .map(|v| ((v * damp * f64::from(1 << AR_SHIFT)).round() as i32).clamp(-127, 127))
             .collect()
     };
     // An unstable fit (the synthesis's grain growing without bound, then
@@ -293,10 +293,10 @@ fn solve(a: &mut [f64], b: &mut [f64], n: usize) -> Vec<f64> {
 /// Gaussian sequence's strength, on a template of the synthesis's size.
 fn synthesis_sigma(coeffs: &[i32]) -> f64 {
     let n = GAUSSIAN_SEQUENCE.len() as f64;
-    let mean = GAUSSIAN_SEQUENCE.iter().map(|&v| v as f64).sum::<f64>() / n;
+    let mean = GAUSSIAN_SEQUENCE.iter().map(|&v| f64::from(v)).sum::<f64>() / n;
     let var = GAUSSIAN_SEQUENCE
         .iter()
-        .map(|&v| (v as f64 - mean).powi(2))
+        .map(|&v| (f64::from(v) - mean).powi(2))
         .sum::<f64>()
         / n;
     // At 8 bits the sequence is shifted down by 12 - 8.
@@ -308,12 +308,12 @@ fn synthesis_sigma(coeffs: &[i32]) -> f64 {
     let mut seed = 0x2545_F491u32;
     let mut uni = || {
         seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-        ((seed >> 8) as f64 + 0.5) / (1u32 << 24) as f64
+        (f64::from(seed >> 8) + 0.5) / f64::from(1u32 << 24)
     };
     let mut total = 0.0;
     let mut count = 0.0;
     for _ in 0..8 {
-        for v in g.iter_mut() {
+        for v in &mut g {
             let (u1, u2) = (uni(), uni());
             *v = white * (-2.0 * u1.ln()).sqrt() * (2.0 * std::f64::consts::PI * u2).cos();
         }
@@ -322,9 +322,9 @@ fn synthesis_sigma(coeffs: &[i32]) -> f64 {
                 let mut s = 0.0;
                 for (k, &(dr, dc)) in off.iter().enumerate() {
                     s += g[(y as isize + dr) as usize * w + (x as isize + dc) as usize]
-                        * coeffs[k] as f64;
+                        * f64::from(coeffs[k]);
                 }
-                g[y * w + x] += s / (1 << AR_SHIFT) as f64;
+                g[y * w + x] += s / f64::from(1 << AR_SHIFT);
             }
         }
         // The part the synthesis takes its blocks from.
@@ -357,7 +357,7 @@ fn plane_grain(
 ) -> Option<PlaneGrain> {
     let plane = Plane::of(frame, p);
     let (w, h) = (plane.w, plane.h);
-    let scale = (1u32 << (frame.bit_depth - 8)) as f64;
+    let scale = f64::from(1u32 << (frame.bit_depth - 8));
     let prev = prev.map(|f| Plane::of(f, p));
     let (blocks, resid) = blocks(&plane, prev.as_ref());
     if blocks.len() < 8 {
@@ -396,7 +396,7 @@ fn plane_grain(
             .map_or(overall, |k| k.1)
     };
     let den = denoise(&plane, var_at);
-    let maxv = ((1u32 << frame.bit_depth) - 1) as f64;
+    let maxv = f64::from((1u32 << frame.bit_depth) - 1);
     for y in 0..h {
         for x in 0..w {
             let v = den[y * w + x].round().clamp(0.0, maxv) as u16;
@@ -447,7 +447,7 @@ fn points(g: &PlaneGrain, base: f64, shift: u32) -> Vec<(i32, i32)> {
                 .min_by_key(|k| k.0.abs_diff(i))
                 .map_or(0.0, |k| k.1);
             let centre = ((2 * i + 1) * 256 / (2 * BINS)) as i32;
-            let scaling = (s * (1u32 << shift) as f64 / base)
+            let scaling = (s * f64::from(1u32 << shift) / base)
                 .round()
                 .clamp(0.0, 255.0) as i32;
             (centre, scaling)
@@ -481,7 +481,7 @@ pub(crate) fn estimate(
     // At 4:2:0 both chroma planes have grain or neither (6.8.20): one
     // without takes none, scaled to nothing.
     if frame.chroma == ChromaFormat::Yuv420 && chroma.iter().any(|c| c.is_some()) {
-        for c in chroma.iter_mut() {
+        for c in &mut chroma {
             c.get_or_insert_with(|| PlaneGrain {
                 coeffs: vec![0; ar_offsets().len()],
                 sigma: [Some(0.0); BINS],
@@ -490,7 +490,7 @@ pub(crate) fn estimate(
     }
     let mut g = FilmGrainParams {
         apply_grain: true,
-        grain_seed: seed as u32,
+        grain_seed: u32::from(seed),
         update_grain: true,
         ar_coeff_lag: LAG,
         ar_coeff_shift_minus_6: AR_SHIFT - 6,
@@ -514,7 +514,7 @@ pub(crate) fn estimate(
         .flat_map(|(pg, base)| pg.sigma.iter().flatten().map(move |s| s / base))
         .fold(0f64, f64::max);
     let mut shift = 11;
-    while shift > 8 && top * (1u32 << shift) as f64 > 255.0 {
+    while shift > 8 && top * f64::from(1u32 << shift) > 255.0 {
         shift -= 1;
     }
     g.grain_scaling_minus_8 = shift - 8;

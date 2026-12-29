@@ -42,7 +42,7 @@
 
 use super::state::{FrameBuf, Mi};
 use super::{Decoder, FrameCtx};
-use crate::consts::*;
+use crate::consts::{MI_SIZE, NUM_REF_FRAMES, PRIMARY_REF_NONE};
 use crate::header::FrameHeader;
 use crate::obu::SequenceHeader;
 use crate::{Error, Result};
@@ -127,6 +127,7 @@ impl Decoder {
     /// stream's (after an error, a loss or a damaged sequence header): the
     /// frames that refer to it are withheld, or with concealment flagged,
     /// until a frame that does not depend on it refreshes it.
+    #[must_use]
     pub fn is_recovering(&self) -> bool {
         self.recovery.seq_lost || self.recovery.damaged.iter().any(|&d| d)
     }
