@@ -8,6 +8,7 @@
 //! reference update and, on output, film grain synthesis.
 
 mod conformance;
+#[cfg(feature = "encoder")]
 pub(crate) use conformance::lowest_level;
 mod encode_mode;
 mod flight;

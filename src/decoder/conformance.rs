@@ -209,6 +209,7 @@ fn level(seq_level_idx: u32) -> Option<Level> {
 }
 
 /// See `encoder::Config::lowest_level`.
+#[cfg(any(feature = "encoder", test))]
 pub(crate) fn lowest_level(w: u32, h: u32, fps: f64, tile_cols_log2: u32, bits: f64) -> u32 {
     // Tiles are at most 4096 samples wide and 4096 * 2304 in all.
     let cols = (1u64 << tile_cols_log2.min(6)).max(u64::from(w.div_ceil(4096)));
