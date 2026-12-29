@@ -99,3 +99,21 @@ proptest! {
         decode_all(&s, true);
     }
 }
+
+/// A held monochrome frame shown again after a sequence header, damaged, that
+/// says the stream has colour: found by `mutated_streams`.
+#[test]
+fn a_monochrome_frame_shown_under_a_colour_header() {
+    let mut s = streams().swap_remove(11);
+    let n = s.len();
+    s[0][0] ^= 1 << 3;
+    let (cut, cut_packet) = (16079816849458295835usize, 14925803743826975937usize);
+    let k = cut_packet % n;
+    let len = s[k].len();
+    s[k].truncate(cut % (len + 1));
+    let k2 = (cut_packet / 7) % n;
+    let at = cut % (s[k2].len() + 1);
+    s[k2].splice(at..at, [0, 0]);
+    decode_all(&s, false);
+    decode_all(&s, true);
+}

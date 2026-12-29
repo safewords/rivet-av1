@@ -1559,7 +1559,9 @@ impl Decoder {
     ) -> Frame {
         let w = data.upscaled_width;
         let h = data.frame_height;
-        let mono = seq.color.mono_chrome;
+        // A frame held from before a sequence header that adds colour has none
+        // to show (no valid stream shows it).
+        let mono = seq.color.mono_chrome || data.frame().planes.len() == 1;
         let chroma = if mono {
             ChromaFormat::Mono
         } else {
@@ -1570,7 +1572,10 @@ impl Decoder {
         frame.render_height = data.render_height;
         frame.color = color_info(&seq.color);
         frame.hdr = hdr;
-        let grain_on = self.apply_grain && seq.film_grain_params_present && grain.apply_grain;
+        let grain_on = self.apply_grain
+            && seq.film_grain_params_present
+            && grain.apply_grain
+            && mono == seq.color.mono_chrome;
         let mut planes: Vec<Vec<u16>> = Vec::new();
         if grain_on {
             for (p, pl) in data.frame().planes.iter().enumerate() {
