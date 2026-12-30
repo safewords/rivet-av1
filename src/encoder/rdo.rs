@@ -654,7 +654,11 @@ impl TileDecoder<'_, '_> {
         } else {
             rdo.forced_plan.take()
         };
-        if let Some(p) = plan {
+        if let Some(mut p) = plan {
+            // (Coded for real, not a candidate on trial.)
+            if p.skip && !p.is_inter && !self.sd.counting() {
+                p = self.intra_skip_again(p)?;
+            }
             self.plan = p;
             self.rdo().log.push(Decision::Block(p));
             return Ok(false);
@@ -905,6 +909,62 @@ impl TileDecoder<'_, '_> {
         rdo.log.push(Decision::Block(best.1));
         self.spend(best.0)?;
         Ok(false)
+    }
+
+    /// An intra block the search coded without a residual, `p`, about to be
+    /// coded for real: `p`, or the same modes with a residual where that is
+    /// now the cheaper.
+    ///
+    /// It was left without one because none was needed: its prediction
+    /// quantised to nothing. But the samples around it are not quite those
+    /// of the search (`Tools::rdoq` chooses their levels again, by the CDFs
+    /// of this pass), and a prediction may be far from the search's for
+    /// little: Paeth takes whichever neighbour is nearest, and a small
+    /// change makes it another. Nothing would put that right, and the next
+    /// block of a flat area predicts from this one, and so on along the
+    /// row, further off at each.
+    ///
+    /// With the samples of the search the trial codes nothing again, and
+    /// the block stays as it was.
+    fn intra_skip_again(&mut self, p: Plan) -> Result<Plan> {
+        let (r, c, size) = (self.b.mi_row, self.b.mi_col, self.b.mi_size);
+        let snap = self.snap(r, c, size);
+        let saved_b = self.b.clone();
+        self.sd.set_counting(true);
+        let bits_start = self.sd.trial_bits();
+        // What is left to replay is not these trials'.
+        let rdo = self.rdo();
+        let replay = std::mem::take(&mut rdo.replay);
+        let log_start = rdo.log.len();
+        let nonzero = rdo.nonzero;
+        let fast_tx = std::mem::replace(&mut rdo.fast_tx, true);
+        // The cost of the block coded so, and whether with coefficients.
+        let trial = |t: &mut Self, p: Plan| -> Result<(f64, bool)> {
+            t.b = saved_b.clone();
+            let rdo = t.rdo();
+            rdo.forced_plan = Some(p);
+            rdo.nonzero = 0;
+            let bits0 = t.sd.trial_bits();
+            t.decode_block(r, c, size)?;
+            let bits = t.sd.trial_bits() - bits0;
+            let sse = t.rect_sse(snap.r0, snap.r1, snap.c0, snap.c1);
+            let coded = t.rdo().nonzero > 0;
+            t.rdo().log.truncate(log_start);
+            t.restore(&snap);
+            Ok((t.rd_cost(sse, bits), coded))
+        };
+        let coded = Plan { skip: false, ..p };
+        let (cost, any) = trial(self, coded)?;
+        let better = any && cost < trial(self, p)?.0;
+        self.release(snap);
+        self.b = saved_b;
+        self.sd.set_counting(false);
+        self.sd.set_trial_bits(bits_start);
+        let rdo = self.rdo();
+        rdo.replay = replay;
+        rdo.nonzero = nonzero;
+        rdo.fast_tx = fast_tx;
+        Ok(if better { coded } else { p })
     }
 
     /// The deepest transform split a block may code: `tx_depth` (intra,

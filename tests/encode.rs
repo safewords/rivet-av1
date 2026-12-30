@@ -1000,3 +1000,54 @@ fn quality_table() {
     let (_, sizes) = round_trip(cfg, &src);
     eprintln!("all-intra at 90: {} bytes", sizes.iter().sum::<usize>());
 }
+
+/// A ramp over a black strip whose edge falls inside a block: blocks along
+/// the strip take their left neighbour (Paeth) and need no residual in the
+/// search. Coded for real, a neighbour a little different must not send the
+/// rest of the row off, each block further, with nothing to correct it.
+#[test]
+fn a_row_of_blocks_without_residual_does_not_run_away() {
+    let (w, h) = (256usize, 128usize);
+    // The strip's first row, the ramp's slopes, the width of a light cell
+    // at the strip's left; the quantiser and the alt-ref group.
+    for (edge, sx, sy, cell, quantizer, altref) in [
+        (90, 5, 1, 53, 160, 16),
+        (81, 5, 1, 53, 144, 0),
+        (81, 5, 1, 40, 128, 16),
+        (82, 2, 1, 53, 128, 0),
+        (82, 5, 1, 32, 160, 16),
+    ] {
+        let mut data: Vec<u8> = (0..w * h)
+            .map(|i| match (i % w, i / w) {
+                (x, y) if y < edge => (20 + (x * sx / 2 + y * sy) % 210) as u8,
+                (x, _) if x < cell => 235,
+                _ => 0,
+            })
+            .collect();
+        data.resize(w * h * 3 / 2, 128);
+        for speed in [4, 6, 7] {
+            let mut cfg = Config::new(w as u32, h as u32);
+            cfg.quantizer = quantizer;
+            cfg.speed = speed;
+            cfg.tools = av1::Tools::for_speed(speed);
+            cfg.altref = altref;
+            let mut enc = Encoder::new(cfg);
+            enc.encode_samples(&data).unwrap();
+            enc.flush().unwrap();
+            let rec = enc.reconstruction().unwrap();
+            for y in edge..edge + 2 {
+                for x in (cell + 16..w - 16).step_by(16) {
+                    let at = y * w + x..y * w + x + 16;
+                    let sum: u32 = (data[at.clone()].iter().zip(&rec.data[at]))
+                        .map(|(a, b)| u32::from(a.abs_diff(*b)))
+                        .sum();
+                    assert!(
+                        sum / 16 <= 30,
+                        "speed {speed}, quantiser {quantizer}, edge {edge}: {} off at ({x}, {y})",
+                        sum / 16
+                    );
+                }
+            }
+        }
+    }
+}

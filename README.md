@@ -378,7 +378,10 @@ them:
   to 3 in every block the search codes; at 4 to 8 only in the blocks it
   chose (its trials measure the dead-zone levels, with a wider dead zone
   standing in for the sparser levels the block will be coded with), which
-  keeps most of the gain for a ninth of the time (below).
+  keeps most of the gain for a ninth of the time (below). An intra block
+  the search left without a residual is looked at again when it is coded
+  for real: the samples it predicts from are no longer quite the search's,
+  and where it now needs a residual it gets one (`intra_skip_again`).
 - **In-loop filters**, searched on a first pass's reconstruction (the frame
   is then coded again, replaying the first pass's decisions): the **loop
   filter** levels (per plane), **CDEF** (each candidate strength applied
