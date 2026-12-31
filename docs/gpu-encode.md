@@ -247,11 +247,11 @@ kinds of atomic, on `u32` (add, max, exchange).
 Decisions use `f32`. Every such operation in the PTX is rounded by itself
 (`add.rn`, `mul.rn`, `div.rn`; no `fma`, no flushing to zero), which leaves a
 card no room to decide differently from the CPU, and the cards do not: rivet's
-`cuda_encode`, `cuda_many` and `cuda_trace` compare the packets, and all of the
+`card_encode`, `card_many` and `card_trace` compare the packets, and all of the
 device's memory after every launch, with `HostDevice`'s. The memory differs only
 in the order of two lists, which is the order items happened to run in.
 
-Speed, by rivet's `cuda_quality` with nothing else on the card: Big Buck
+Speed, by rivet's `card_quality` with nothing else on the card: Big Buck
 Bunny, 8-bit 4:2:0, level 27, groups of 16, one tile, no reconstruction
 brought back. "Before" is the first version that was exact on cards, which
 coded a group at once and searched every reference and tried every block in
