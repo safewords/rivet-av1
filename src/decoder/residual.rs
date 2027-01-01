@@ -51,7 +51,7 @@ use crate::consts::{
     block_width, clip3, round2_64,
 };
 use crate::decoder::CoefficientReader;
-use crate::decoder::record::Pass;
+use crate::decoder::record::{Pass, packed};
 use crate::decoder::tile::{TileDecoder, find_tx_size};
 use crate::dsp::itx::inverse_transform_2d;
 #[cfg(feature = "encoder")]
@@ -542,7 +542,6 @@ impl TileDecoder<'_, '_> {
         } else {
             1024.min(TX_WIDTH[tx_sz] * TX_HEIGHT[tx_sz])
         };
-        self.quant[..seg_eob].fill(0);
         let mut eob = 0usize;
         let mut cul_level: u32 = 0;
         let mut dc_category = 0u8;
@@ -558,6 +557,18 @@ impl TileDecoder<'_, '_> {
                 self.set_tx_types(x4, y4, tx_sz, DCT_DCT);
             }
         } else {
+            // The parsing walk leaves `Quant` as it found it, all zeros (each
+            // value is cleared as it is taken, below), and `Dequant` alone:
+            // what there is goes into the record.
+            let sparse = self.pass == Pass::Parse
+                && self.coeff_reader == CoefficientReader::Fast
+                && !self.b.lossless
+                && self.f.bit_depth <= 10;
+            if sparse {
+                debug_assert!(self.quant.iter().all(|&q| q == 0));
+            } else {
+                self.quant[..seg_eob].fill(0);
+            }
             if plane == 0 {
                 self.transform_type(x4, y4, tx_sz);
             }
@@ -659,7 +670,10 @@ impl TileDecoder<'_, '_> {
             // coefficient that is not zero has either, and `Quant` holds
             // its level. Each is dequantised as it is completed.
             let dq = &mut self.dequant;
-            if let Some(dequantiser) = &dequantiser {
+            let coefs = &mut self.rec.coefs;
+            if let Some(dequantiser) = &dequantiser
+                && !sparse
+            {
                 dequantiser.clear(dq);
             }
             let mut reach = (1, 1);
@@ -675,7 +689,12 @@ impl TileDecoder<'_, '_> {
                     level as i32
                 };
                 if let Some(dequantiser) = &dequantiser {
-                    dequantiser.put(dq, 0, quant[0], &mut reach);
+                    if sparse {
+                        coefs.push(dequantiser.pack(0, quant[0], &mut reach));
+                        quant[0] = 0;
+                    } else {
+                        dequantiser.put(dq, 0, quant[0], &mut reach);
+                    }
                 }
                 nonzero[0] &= !1;
             }
@@ -694,7 +713,12 @@ impl TileDecoder<'_, '_> {
                         level as i32
                     };
                     if let Some(dequantiser) = &dequantiser {
-                        dequantiser.put(dq, pos, quant[pos], &mut reach);
+                        if sparse {
+                            coefs.push(dequantiser.pack(pos, quant[pos], &mut reach));
+                            quant[pos] = 0;
+                        } else {
+                            dequantiser.put(dq, pos, quant[pos], &mut reach);
+                        }
                     }
                 }
             }
@@ -1504,6 +1528,15 @@ impl Dequantiser<'_> {
         let (i, j) = (pos >> self.tw.trailing_zeros(), pos & (self.tw - 1));
         dq[i * 64 + j] = self.value(pos, coef);
         *reach = (reach.0.max(i + 1), reach.1.max(j + 1));
+    }
+
+    /// [`Self::put`] for the record of a parsed row: the coefficient as
+    /// [`packed`] has it.
+    #[inline(always)]
+    fn pack(&self, pos: usize, coef: i32, reach: &mut (usize, usize)) -> i32 {
+        let (i, j) = (pos >> self.tw.trailing_zeros(), pos & (self.tw - 1));
+        *reach = (reach.0.max(i + 1), reach.1.max(j + 1));
+        packed(pos, self.value(pos, coef))
     }
 
     /// `Dequant` from the coefficients `quant` holds at the positions of

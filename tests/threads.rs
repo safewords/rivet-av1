@@ -407,3 +407,108 @@ fn queued_units_and_decoding_in_place_do_not_mix() {
         again.iter().map(common::frame_md5).collect::<Vec<_>>()
     );
 }
+
+/// Bits written from the top of each byte, as `f(n)` reads them.
+#[derive(Default)]
+struct Bits {
+    bytes: Vec<u8>,
+    n: usize,
+}
+
+impl Bits {
+    fn put(&mut self, fields: &[(usize, u32)]) {
+        for &(n, v) in fields {
+            for i in (0..n).rev() {
+                if self.n.is_multiple_of(8) {
+                    self.bytes.push(0);
+                }
+                let bit = ((v >> i) & 1) as u8;
+                *self.bytes.last_mut().unwrap() |= bit << (7 - self.n % 8);
+                self.n += 1;
+            }
+        }
+    }
+}
+
+/// A still picture of 128x128 with two segments, one of them lossless, and
+/// `tile` for its tile's data.
+fn lossless_and_lossy(base_q_idx: u32, tile: &[u8]) -> Vec<u8> {
+    let mut seq = Bits::default();
+    seq.put(&[
+        (3, 0),    // seq_profile
+        (1, 1),    // still_picture
+        (1, 1),    // reduced_still_picture_header
+        (5, 0),    // seq_level_idx
+        (4, 15),   // frame_width_bits_minus_1
+        (4, 15),   // frame_height_bits_minus_1
+        (16, 127), // max_frame_width_minus_1
+        (16, 127), // max_frame_height_minus_1
+        (1, 0),    // use_128x128_superblock
+        (2, 3),    // enable_filter_intra, enable_intra_edge_filter
+        (3, 0),    // enable_superres, enable_cdef, enable_restoration
+        (4, 0),    // high_bitdepth, mono_chrome, color_description, color_range
+        (2, 0),    // chroma_sample_position
+        (2, 0),    // separate_uv_delta_q, film_grain_params_present
+        (1, 1),    // trailing_one_bit
+    ]);
+    let mut frame = Bits::default();
+    frame.put(&[
+        (2, 0), // disable_cdf_update, allow_screen_content_tools
+        (1, 0), // render_and_frame_size_different
+        (3, 4), // uniform_tile_spacing_flag, one column, one row
+        (8, base_q_idx),
+        (4, 0),     // no delta for DC, U DC, U AC; using_qmatrix
+        (1, 1),     // segmentation_enabled
+        (8, 0),     // segment 0: no features
+        (1, 1),     // segment 1: SEG_LVL_ALT_Q
+        (9, 0x101), // -255: qindex 0, lossless
+        (7, 0),
+        (24, 0), // segments 2 to 4
+        (24, 0), // segments 5 to 7
+        (1, 0),  // delta_q_present
+        (12, 0), // loop_filter_level
+        (4, 0),  // loop_filter_sharpness, loop_filter_delta_enabled
+        (2, 2),  // tx_mode_select, reduced_tx_set
+    ]);
+    frame.bytes.extend_from_slice(tile);
+    let mut unit = vec![0x12, 0];
+    for (obu_type, body) in [(1u8, &seq.bytes), (6, &frame.bytes)] {
+        unit.push(obu_type << 3 | 2);
+        let n = body.len();
+        unit.extend([(n & 127) as u8 | 128, (n >> 7) as u8]);
+        unit.extend_from_slice(body);
+    }
+    unit
+}
+
+/// A lossless block's coefficients are recorded for the threads that
+/// reconstruct in another way than a lossy one's, and a frame can have
+/// both, in any order. The tiles are noise, which is syntax like any other,
+/// of the lengths (and with the trailing bit) at which the blocks end.
+/// (In the first a coefficient left behind by a lossless block would change
+/// the picture; in most it takes a debug build to notice.)
+#[test]
+fn lossless_and_lossy_segments_in_one_frame() {
+    for (seed, base_q_idx, len, trailing) in
+        [(3426u64, 182, 736, 5), (10, 190, 675, 6), (11, 27, 1923, 3)]
+    {
+        let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
+        let mut tile: Vec<u8> = (0..len).map(|_| (rng.next() >> 13) as u8).collect();
+        let last = tile.last_mut().unwrap();
+        *last = *last & !(((2u16 << trailing) - 1) as u8) | 1 << trailing;
+        let packets = [lossless_and_lossy(base_q_idx, &tile)];
+        let one = decode(&packets, 1);
+        assert!(
+            matches!(&one[0], Unit::Frames(f) if f.len() == 1),
+            "{one:?}"
+        );
+        for threads in [2, 4] {
+            assert_eq!(decode(&packets, threads), one, "{threads} threads");
+            assert_eq!(
+                decode_in_flight(&packets, threads, threads),
+                one,
+                "{threads} in flight"
+            );
+        }
+    }
+}
