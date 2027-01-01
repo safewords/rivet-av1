@@ -14,8 +14,8 @@ use crate::decoder::FrameCtx;
 use crate::decoder::state::{FrameBuf, Mi, PlaneBuf};
 use crate::header::FrameHeader;
 use crate::tables::{
-    CDEF_DIRECTIONS, CDEF_PRI_TAPS, CDEF_SEC_TAPS, CDEF_UV_DIR, DIV_TABLE, SGR_PARAMS, TX_HEIGHT,
-    TX_WIDTH, UPSCALE_FILTER,
+    CDEF_DIRECTIONS, CDEF_PRI_TAPS, CDEF_SEC_TAPS, CDEF_UV_DIR, SGR_PARAMS, TX_HEIGHT, TX_WIDTH,
+    UPSCALE_FILTER,
 };
 
 // ---------------------------------------------------------------------------
@@ -73,7 +73,7 @@ impl SharedPlane {
     }
 
     /// Row `y`, `x0..x0 + n`, written from `src`.
-    #[inline]
+    #[inline(always)]
     pub(crate) fn write_row(&self, x0: usize, y: usize, src: &[u16]) {
         let o = (y * self.stride + x0).wrapping_sub(self.lo);
         assert!(o <= self.len && src.len() <= self.len - o);
@@ -929,62 +929,10 @@ fn cdef_block(f: &FrameCtx, out: &[SharedPlane], r: usize, c: usize, idx: usize)
 
 /// The CDEF direction process (7.15.2): `(yDir, var)`.
 pub(crate) fn cdef_direction(f: &FrameCtx, r: usize, c: usize) -> (usize, i32) {
-    let mut cost = [0i32; 8];
-    let mut partial = [[0i32; 15]; 8];
-    let x0 = c << MI_SIZE_LOG2;
-    let y0 = r << MI_SIZE_LOG2;
     let p = &f.cur.planes[0];
-    let sh = f.bit_depth - 8;
-    for i in 0..8 {
-        let row = &p.data[(y0 + i) * p.stride + x0..][..8];
-        for j in 0..8 {
-            let x = (i32::from(row[j]) >> sh) - 128;
-            partial[0][i + j] += x;
-            partial[1][i + j / 2] += x;
-            partial[2][i] += x;
-            partial[3][3 + i - j / 2] += x;
-            partial[4][7 + i - j] += x;
-            partial[5][3 - i / 2 + j] += x;
-            partial[6][j] += x;
-            partial[7][i / 2 + j] += x;
-        }
-    }
-    for i in 0..8 {
-        cost[2] += partial[2][i] * partial[2][i];
-        cost[6] += partial[6][i] * partial[6][i];
-    }
-    cost[2] *= DIV_TABLE[8];
-    cost[6] *= DIV_TABLE[8];
-    for i in 0..7 {
-        cost[0] += (partial[0][i] * partial[0][i] + partial[0][14 - i] * partial[0][14 - i])
-            * DIV_TABLE[i + 1];
-        cost[4] += (partial[4][i] * partial[4][i] + partial[4][14 - i] * partial[4][14 - i])
-            * DIV_TABLE[i + 1];
-    }
-    cost[0] += partial[0][7] * partial[0][7] * DIV_TABLE[8];
-    cost[4] += partial[4][7] * partial[4][7] * DIV_TABLE[8];
-    let mut i = 1;
-    while i < 8 {
-        for j in 0..5 {
-            cost[i] += partial[i][3 + j] * partial[i][3 + j];
-        }
-        cost[i] *= DIV_TABLE[8];
-        for j in 0..3 {
-            cost[i] += (partial[i][j] * partial[i][j] + partial[i][10 - j] * partial[i][10 - j])
-                * DIV_TABLE[2 * j + 2];
-        }
-        i += 2;
-    }
-    let mut best_cost = 0;
-    let mut y_dir = 0;
-    for (i, &cst) in cost.iter().enumerate() {
-        if cst > best_cost {
-            best_cost = cst;
-            y_dir = i;
-        }
-    }
-    let var = (best_cost - cost[(y_dir + 4) & 7]) >> 10;
-    (y_dir, var)
+    let at = (r << MI_SIZE_LOG2) * p.stride + (c << MI_SIZE_LOG2);
+    let block = &p.data[at..at + 7 * p.stride + 8];
+    crate::dsp::cdef::direction(block, p.stride, f.bit_depth - 8)
 }
 
 /// The CDEF filter process (7.15.3).
@@ -1023,8 +971,15 @@ fn cdef_filter(
         f.bit_depth - 8,
         &mut res,
     );
-    for i in 0..h {
-        out[plane].write_row(x0, y0 + i, &res[i * w..(i + 1) * w]);
+    // (Rows of a size known here: no call to copy sixteen bytes.)
+    if w == 8 {
+        for (i, row) in res.as_chunks::<8>().0[..h].iter().enumerate() {
+            out[plane].write_row(x0, y0 + i, row);
+        }
+    } else {
+        for (i, row) in res.as_chunks::<4>().0[..h].iter().enumerate() {
+            out[plane].write_row(x0, y0 + i, row);
+        }
     }
 }
 

@@ -13,6 +13,7 @@
 //! ([`Pass::Both`]), as the specification writes it.
 
 use crate::consts::{LOCALWARP, block_height, block_width};
+use crate::decoder::CoefficientReader;
 use crate::decoder::tile::{Block, TileDecoder};
 use crate::tables::{TX_HEIGHT, TX_WIDTH};
 
@@ -87,12 +88,30 @@ pub(crate) struct BlockRec {
 pub(crate) struct TxRec {
     eob: u16,
     tx_type: u8,
-    /// The rows and columns of `Dequant` the block's coefficients reach,
-    /// which were written, row by row; or 0 for a block left to the
+    /// The rows and columns of `Dequant` the block's coefficients reach, of
+    /// which those that exist were written; or 0 for a block left to the
     /// reference `reconstruct` (lossless, 12 bits, or the reference
     /// coefficient reader), whose `Quant` was written whole.
     rows: u8,
     cols: u8,
+    /// How many coefficients were written, each with its position.
+    n: u16,
+}
+
+/// A dequantised coefficient and its position in the block (below 1024) in
+/// one word of a record. The value has 18 bits at most: it is clamped to
+/// `7 + BitDepth` and a sign, and blocks of more than 10 bits a sample are
+/// recorded otherwise.
+#[inline(always)]
+pub(crate) fn packed(pos: usize, v: i32) -> i32 {
+    debug_assert!(pos < 1024 && (-(1 << 17)..1 << 17).contains(&v));
+    v << 10 | pos as i32
+}
+
+/// The position and the value of [`packed`].
+#[inline(always)]
+fn unpacked(c: i32) -> (usize, i32) {
+    ((c & 1023) as usize, c >> 10)
 }
 
 /// A parsed superblock row, in decoding order.
@@ -102,7 +121,11 @@ pub(crate) struct RowRecord {
     /// The first block of each superblock, and the number of blocks.
     sb_starts: Vec<u32>,
     txs: Vec<TxRec>,
-    coefs: Vec<i32>,
+    /// A block's coefficients: dequantised, each over the ten bits of its
+    /// position ([`packed`]), or the whole of its `Quant`.
+    pub(crate) coefs: Vec<i32>,
+    /// The end in `coefs` of the last block recorded.
+    coefs_done: usize,
     /// Palette colour maps, a block's rows one after the other.
     bytes: Vec<u8>,
     /// Palette colours and warp candidates.
@@ -116,6 +139,7 @@ impl RowRecord {
         self.sb_starts.clear();
         self.txs.clear();
         self.coefs.clear();
+        self.coefs_done = 0;
         self.bytes.clear();
         self.words.clear();
     }
@@ -305,9 +329,9 @@ impl TileDecoder<'_, '_> {
     }
 
     /// Writes the outcome of `coeffs()` for the transform block just
-    /// read: `eob`, and the coefficients where
-    /// [`Self::reconstruct_decode`] will look for them (`Dequant` over the
-    /// rows and columns the reader says they reach, else `Quant`).
+    /// read: `eob`, and the coefficients, from which [`Self::replay_tx`] puts
+    /// together what [`Self::reconstruct_decode`] will look at (`Dequant`
+    /// over the rows and columns the reader says they reach, else `Quant`).
     pub(crate) fn record_tx(
         &mut self,
         tx_sz: usize,
@@ -321,24 +345,37 @@ impl TileDecoder<'_, '_> {
                 tx_type: 0,
                 rows: 0,
                 cols: 0,
+                n: 0,
             });
             return;
         }
-        let (rows, cols) = if let Some((rows, cols)) = dequantised {
-            for row in &self.dequant.as_chunks::<64>().0[..rows] {
-                rec.coefs.extend_from_slice(&row[..cols]);
+        let (rows, cols, n) = if let Some((rows, cols)) = dequantised {
+            // `coeffs_decode` wrote them here as it read them, unless the
+            // read was checked: then they are in `Dequant`.
+            if self.coeff_reader != CoefficientReader::Fast {
+                let tw = TX_WIDTH[tx_sz].min(32);
+                for (i, row) in self.dequant.as_chunks::<64>().0[..rows].iter().enumerate() {
+                    for (j, &v) in row[..cols].iter().enumerate().filter(|c| *c.1 != 0) {
+                        rec.coefs.push(packed(i * tw + j, v));
+                    }
+                }
             }
-            (rows, cols)
+            (rows, cols, rec.coefs.len() - rec.coefs_done)
         } else {
             let n = TX_WIDTH[tx_sz].min(32) * TX_HEIGHT[tx_sz].min(32);
             rec.coefs.extend_from_slice(&self.quant[..n]);
-            (0, 0)
+            // The next block may be one `coeffs_decode` expects zeros for
+            // (lossless is a segment's choice).
+            self.quant[..n].fill(0);
+            (0, 0, 0)
         };
+        rec.coefs_done = rec.coefs.len();
         rec.txs.push(TxRec {
             eob: eob as u16,
             tx_type: self.plane_tx_type as u8,
             rows: rows as u8,
             cols: cols as u8,
+            n: n as u16,
         });
     }
 
@@ -367,13 +404,13 @@ impl TileDecoder<'_, '_> {
         for row in &mut dq[..th.next_multiple_of(8)] {
             row[..tw].fill(0);
         }
-        for (row, src) in dq[..rows]
-            .iter_mut()
-            .zip(self.rec.coefs[at..at + rows * cols].chunks_exact(cols))
-        {
-            row[..cols].copy_from_slice(src);
+        let log2w = tw.trailing_zeros();
+        let n = t.n as usize;
+        for &c in &self.rec.coefs[at..at + n] {
+            let (pos, v) = unpacked(c);
+            dq[pos >> log2w & 31][pos & (tw - 1)] = v;
         }
-        self.cursor.coef += rows * cols;
+        self.cursor.coef += n;
         (t.eob as usize, Some((rows, cols)))
     }
 }
@@ -389,4 +426,22 @@ fn palette_uv_size(bw: usize, bh: usize, ssx: usize, ssy: usize) -> (usize, usiz
         uh += 2;
     }
     (uw, uh)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A coefficient comes out of a record as it went in, the largest the
+    /// dequantiser makes at 8 and 10 bits included, at every position.
+    #[test]
+    fn packed_coefficients_come_back() {
+        for lim in [1 << 15, 1 << 17] {
+            for v in [-lim, 1 - lim, -1025, -1, 0, 1, 1023, 1024, lim - 1] {
+                for pos in 0..1024 {
+                    assert_eq!(unpacked(packed(pos, v)), (pos, v));
+                }
+            }
+        }
+    }
 }
