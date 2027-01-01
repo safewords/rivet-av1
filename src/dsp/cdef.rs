@@ -154,7 +154,7 @@ pub(crate) fn plane_filter_pays() -> bool {
 }
 
 /// [`filter_plane`] with NEON: a row of the block at a time in 16-bit
-/// lanes, as the SIMD128 version.
+/// lanes, as the SIMD128 version, or two rows of a block four wide.
 #[cfg(target_arch = "aarch64")]
 #[target_feature(enable = "neon")]
 unsafe fn filter_plane_neon(
@@ -167,81 +167,83 @@ unsafe fn filter_plane_neon(
     res: &mut [u16; 64],
 ) {
     use std::arch::aarch64::{
-        int16x8_t, vabsq_s16, vaddq_s16, vcombine_u16, vdupq_n_s16, veorq_s16, vget_low_u16,
-        vld1_u16, vld1q_u16, vmaxq_s16, vminq_s16, vmlaq_n_s16, vreinterpretq_s16_u16,
-        vreinterpretq_u16_s16, vshlq_u16, vshrq_n_s16, vst1_u16, vst1q_u16, vsubq_s16,
+        int16x8_t, uint16x8_t, vabdq_s16, vaddq_s16, vcombine_u16, vdupq_n_s16, vdupq_n_u16,
+        vld1_u16, vld1q_u16, vmaxq_s16, vminq_s16, vmlaq_n_s16, vnegq_s16, vqsubq_u16,
+        vreinterpretq_s16_u16, vreinterpretq_u16_s16, vrshrq_n_s16, vshlq_u16, vsraq_n_s16,
+        vst1q_u16, vsubq_s16,
     };
-    assert!((w == 8 || w == 4) && h <= 8 && pos >= 2 * stride + 2);
+    assert!((w == 8 || w == 4) && h <= 8 && h & 1 == 0 && pos >= 2 * stride + 2);
     assert!(pos + (h + 1) * stride + w + 2 <= src.len());
     let sp = src.as_ptr();
     let wide = w == 8;
+    // Eight lanes: a row of an 8 wide block, two rows of a 4 wide one.
     // SAFETY (every call): `i` is a sample of the block or one of its taps,
-    // at most two rows and two columns away, and `w` samples are read: all
-    // inside `src` by the assertions above.
+    // at most two rows and two columns away, and `w` samples are read (of
+    // that row and the next one of the block): all inside `src` by the
+    // assertions above.
     let load = |i: isize| unsafe {
         if wide {
             vreinterpretq_s16_u16(vld1q_u16(sp.offset(i)))
         } else {
-            let half = vld1_u16(sp.offset(i));
-            vreinterpretq_s16_u16(vcombine_u16(half, half))
+            let (a, b) = (
+                vld1_u16(sp.offset(i)),
+                vld1_u16(sp.offset(i + stride as isize)),
+            );
+            vreinterpretq_s16_u16(vcombine_u16(a, b))
         }
     };
-    let zero = vdupq_n_s16(0);
-    let pri_str = vdupq_n_s16(t.pri_str as i16);
-    let sec_str = vdupq_n_s16(t.sec_str as i16);
+    let pri_str = vdupq_n_u16(t.pri_str as u16);
+    let sec_str = vdupq_n_u16(t.sec_str as u16);
     let pri_shift = vdupq_n_s16(-(t.pri_adj as i16));
     let sec_shift = vdupq_n_s16(-(t.sec_adj as i16));
-    for i in 0..h {
+    // With one set of taps alone the result needs no clip (above).
+    let clip = t.pri_str != 0 && t.sec_str != 0;
+    let step = if wide { 1 } else { 2 };
+    for i in (0..h).step_by(step) {
         let base = (pos + i * stride) as isize;
         let x = load(base);
-        let mut sum = zero;
+        let mut sum = vdupq_n_s16(0);
         let mut mx = x;
         let mut mn = x;
-        let mut tap = |off: isize, strv: int16x8_t, shift: int16x8_t, k: i32| {
-            let p = load(base + off);
-            let d = vsubq_s16(p, x);
-            let ad = vabsq_s16(d);
-            let shifted = vreinterpretq_s16_u16(vshlq_u16(vreinterpretq_u16_s16(ad), shift));
-            let lim = vmaxq_s16(vsubq_s16(strv, shifted), zero);
-            let mag = vminq_s16(ad, lim);
-            // Negate where the difference is negative.
-            let neg = vshrq_n_s16::<15>(d);
-            let c = vsubq_s16(veorq_s16(mag, neg), neg);
-            sum = vmlaq_n_s16(sum, c, k as i16);
-            mx = vmaxq_s16(mx, p);
-            mn = vminq_s16(mn, p);
+        // `constrain`: the difference held to +/- `max(0, strength - (|d| >> adj))`.
+        let tap = |p: int16x8_t, strv: uint16x8_t, shift: int16x8_t| {
+            let ad = vreinterpretq_u16_s16(vabdq_s16(p, x));
+            let lim = vreinterpretq_s16_u16(vqsubq_u16(strv, vshlq_u16(ad, shift)));
+            vmaxq_s16(vminq_s16(vsubq_s16(p, x), lim), vnegq_s16(lim))
         };
         if t.pri_str != 0 {
             for k in 0..2 {
-                for sign in [-1isize, 1] {
-                    tap(sign * t.pri_off[k], pri_str, pri_shift, t.pri_taps[k]);
+                let (p, q) = (load(base - t.pri_off[k]), load(base + t.pri_off[k]));
+                let c = vaddq_s16(tap(p, pri_str, pri_shift), tap(q, pri_str, pri_shift));
+                sum = vmlaq_n_s16(sum, c, t.pri_taps[k] as i16);
+                if clip {
+                    mx = vmaxq_s16(vmaxq_s16(mx, p), q);
+                    mn = vminq_s16(vminq_s16(mn, p), q);
                 }
             }
         }
         if t.sec_str != 0 {
             for k in 0..2 {
-                for sign in [-1isize, 1] {
-                    for so in t.sec_off[k] {
-                        tap(sign * so, sec_str, sec_shift, t.sec_taps[k]);
-                    }
+                let (p, q) = (load(base - t.sec_off[k][0]), load(base + t.sec_off[k][0]));
+                let (r, s) = (load(base - t.sec_off[k][1]), load(base + t.sec_off[k][1]));
+                let c = vaddq_s16(
+                    vaddq_s16(tap(p, sec_str, sec_shift), tap(q, sec_str, sec_shift)),
+                    vaddq_s16(tap(r, sec_str, sec_shift), tap(s, sec_str, sec_shift)),
+                );
+                sum = vmlaq_n_s16(sum, c, t.sec_taps[k] as i16);
+                if clip {
+                    mx = vmaxq_s16(vmaxq_s16(mx, vmaxq_s16(p, q)), vmaxq_s16(r, s));
+                    mn = vminq_s16(vminq_s16(mn, vminq_s16(p, q)), vminq_s16(r, s));
                 }
             }
         }
         // x + ((8 + sum - (sum < 0)) >> 4): the sign is -1 where it is set.
-        let r = vshrq_n_s16::<4>(vaddq_s16(
-            vaddq_s16(sum, vdupq_n_s16(8)),
-            vshrq_n_s16::<15>(sum),
-        ));
-        let v = vreinterpretq_u16_s16(vmaxq_s16(vminq_s16(vaddq_s16(x, r), mx), mn));
-        // SAFETY: row i of the result, `w` samples, i < h <= 8.
-        unsafe {
-            let o = res.as_mut_ptr().add(i * w);
-            if wide {
-                vst1q_u16(o, v);
-            } else {
-                vst1_u16(o, vget_low_u16(v));
-            }
+        let mut v = vaddq_s16(x, vrshrq_n_s16::<4>(vsraq_n_s16::<15>(sum, sum)));
+        if clip {
+            v = vmaxq_s16(vminq_s16(v, mx), mn);
         }
+        // SAFETY: rows i (and i + 1) of the result, `w` samples each.
+        unsafe { vst1q_u16(res.as_mut_ptr().add(i * w), vreinterpretq_u16_s16(v)) };
     }
 }
 
@@ -866,7 +868,8 @@ mod tests {
     }
 
     /// Every version agrees with the scalar one on random windows (with
-    /// unavailable samples), strengths and directions, at 8 and 10 bits.
+    /// unavailable samples), strengths and directions, at 8, 10 and
+    /// 12 bits.
     #[test]
     fn simd_matches_scalar() {
         let mut seed = 0x2545_f491_4f6c_dd1du64;
@@ -876,8 +879,8 @@ mod tests {
             seed ^= seed << 17;
             seed % n
         };
-        for case in 0..4000 {
-            let bd = if case % 2 == 0 { 8 } else { 10 };
+        for case in 0..6000 {
+            let bd = [8, 10, 12][case % 3];
             let mut win = [0i32; WS * WS];
             let base = rnd(1 << bd) as i32;
             for v in &mut win {

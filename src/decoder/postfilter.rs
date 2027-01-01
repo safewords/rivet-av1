@@ -73,7 +73,7 @@ impl SharedPlane {
     }
 
     /// Row `y`, `x0..x0 + n`, written from `src`.
-    #[inline]
+    #[inline(always)]
     pub(crate) fn write_row(&self, x0: usize, y: usize, src: &[u16]) {
         let o = (y * self.stride + x0).wrapping_sub(self.lo);
         assert!(o <= self.len && src.len() <= self.len - o);
@@ -971,8 +971,15 @@ fn cdef_filter(
         f.bit_depth - 8,
         &mut res,
     );
-    for i in 0..h {
-        out[plane].write_row(x0, y0 + i, &res[i * w..(i + 1) * w]);
+    // (Rows of a size known here: no call to copy sixteen bytes.)
+    if w == 8 {
+        for (i, row) in res.as_chunks::<8>().0[..h].iter().enumerate() {
+            out[plane].write_row(x0, y0 + i, row);
+        }
+    } else {
+        for (i, row) in res.as_chunks::<4>().0[..h].iter().enumerate() {
+            out[plane].write_row(x0, y0 + i, row);
+        }
     }
 }
 
