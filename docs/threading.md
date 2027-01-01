@@ -316,9 +316,16 @@ other things), and conceals it as one thread does (`recovery.rs`). The
 same for a tile whose padding is wrong, which is an error whatever the
 decoder's strictness. Errors are rare, and the second decode is
 what makes "the same errors at every thread count" true by construction
-rather than by argument. A thread that panics marks its frame abandoned
-on its way out (a drop guard), so the others end instead of waiting for a
-row that will never come.
+rather than by argument.
+
+A task that panics is caught where it was taken, and is its frame's
+failure: the thread goes on to other tasks, and the frames after it are
+given up with it, as after a tile that does not parse, so that nobody waits
+for a row or a frame that will never come. What it panicked with is kept and
+raised again in the caller, a decoder's bug being no error of the stream's:
+by `decode` and `decode_all`, or with frames in flight by the `poll` or
+`wait` that would have given the unit's result. The units after that one
+still have theirs.
 
 Every wait is for something another thread is committed to doing: a row
 waits for the row above, which was taken before it; a thread without a
