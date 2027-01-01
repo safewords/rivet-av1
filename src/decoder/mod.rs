@@ -87,8 +87,9 @@ pub(crate) struct FrameCtx {
     pub(crate) cdef_idx: Vec<i8>,
     pub(crate) cdef_stride: usize,
     pub(crate) lr: [LrPlane; 3],
-    /// `MotionFieldMvs[ ref ]` on the 8x8 grid.
-    pub(crate) motion_field: Arc<Vec<Vec<Mv>>>,
+    /// What `MotionFieldMvs[ ref ]` is projected from, for every `ref`, on
+    /// the 8x8 grid: see [`TplMv`].
+    pub(crate) motion_field: Arc<Vec<TplMv>>,
     pub(crate) cur: FrameBuf,
     pub(crate) refs: [Option<Arc<RefData>>; 8],
     /// The frame's CDFs (6.8.2).
@@ -1657,12 +1658,45 @@ fn device_failed(e: &Error) -> bool {
     }
 }
 
+/// A cell of the motion field as its projection (7.9.2) leaves it: the saved
+/// motion vector and its distance (at least 1; 0 for a cell with none), from
+/// which `MotionFieldMvs[ ref ]` is one more projection, for the one or two
+/// references a block asks about, when it asks.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct TplMv {
+    /// At most `REFMVS_LIMIT` either way: larger ones are not saved (7.19).
+    mv: [i16; 2],
+    /// 1 to `MAX_FRAME_DISTANCE`, or 0.
+    ref_offset: i16,
+}
+
+impl FrameCtx {
+    /// `MotionFieldMvs[ ref_frame ]` at cell `i`, or `None` where the
+    /// specification has it invalid.
+    #[inline]
+    pub(crate) fn motion_field_mv(&self, ref_frame: i32, i: usize) -> Option<Mv> {
+        let t = self.motion_field[i];
+        if t.ref_offset == 0 {
+            return None;
+        }
+        let to = get_relative_dist(
+            &self.seq,
+            self.hdr.order_hint,
+            self.hdr.order_hints[ref_frame as usize],
+        );
+        Some(get_mv_projection(
+            t.mv.map(i32::from),
+            to,
+            i32::from(t.ref_offset),
+        ))
+    }
+}
+
 /// The motion field estimation process (7.9).
 fn motion_field_estimation(f: &mut FrameCtx) {
     let w8 = f.mi_cols >> 1;
     let h8 = f.mi_rows >> 1;
-    let invalid: Mv = [-1 << 15, -1 << 15];
-    f.motion_field = Arc::new(vec![vec![invalid; w8 * h8]; 8]);
+    f.motion_field = Arc::new(vec![TplMv::default(); w8 * h8]);
     let seq = f.seq.clone();
     let h = f.hdr.clone();
     let last_idx = h.ref_frame_idx[0];
@@ -1714,35 +1748,42 @@ fn project(f: &mut FrameCtx, src: i32, dst_sign: i32) -> bool {
     let dist = |a: u32, b: u32| get_relative_dist(&seq, a, b);
     let order_hint = f.hdr.order_hint;
     let order_hints = f.hdr.order_hints;
+    // What the process works out for each cell depends on the cell's
+    // reference alone: worked out once for each.
+    let ref_to_cur = dist(order_hints[src as usize], order_hint);
+    if ref_to_cur.abs() > MAX_FRAME_DISTANCE {
+        return true;
+    }
+    let offsets: [i32; 8] = std::array::from_fn(|i| {
+        let d = dist(order_hints[src as usize], r.saved_order_hints[i]);
+        if i > 0 && d > 0 && d <= MAX_FRAME_DISTANCE {
+            d
+        } else {
+            0
+        }
+    });
+    let field = Arc::make_mut(&mut f.motion_field);
     for y8 in 0..h8 {
-        for x8 in 0..w8 {
-            let i = (y8 * w8 + x8) as usize;
-            let src_ref = i32::from(saved.saved_ref_frames[i]);
-            if src_ref <= INTRA_FRAME {
+        let row = (y8 * w8) as usize..((y8 + 1) * w8) as usize;
+        let cells = saved.saved_ref_frames[row.clone()]
+            .iter()
+            .zip(&saved.saved_mvs[row]);
+        for (x8, (&src_ref, &mv)) in cells.enumerate() {
+            if i32::from(src_ref) <= INTRA_FRAME {
                 continue;
             }
-            let ref_to_cur = dist(order_hints[src as usize], order_hint);
-            let ref_offset = dist(
-                order_hints[src as usize],
-                r.saved_order_hints[src_ref as usize],
-            );
-            let pos_valid = ref_to_cur.abs() <= MAX_FRAME_DISTANCE
-                && ref_offset.abs() <= MAX_FRAME_DISTANCE
-                && ref_offset > 0;
-            if !pos_valid {
+            let ref_offset = offsets[src_ref as usize & 7];
+            if ref_offset == 0 {
                 continue;
             }
-            let mv = saved.saved_mvs[i];
             let proj_mv = get_mv_projection(mv, ref_to_cur * dst_sign, ref_offset);
             let (pos_y8, vy) = project_pos(y8, proj_mv[0], dst_sign, h8, MAX_OFFSET_HEIGHT);
-            let (pos_x8, vx) = project_pos(x8, proj_mv[1], dst_sign, w8, MAX_OFFSET_WIDTH);
+            let (pos_x8, vx) = project_pos(x8 as i32, proj_mv[1], dst_sign, w8, MAX_OFFSET_WIDTH);
             if vy && vx {
-                for dst in LAST_FRAME..=ALTREF_FRAME {
-                    let ref_to_dst = dist(order_hint, order_hints[dst as usize]);
-                    let p = get_mv_projection(mv, ref_to_dst, ref_offset);
-                    Arc::make_mut(&mut f.motion_field)[dst as usize]
-                        [(pos_y8 * w8 + pos_x8) as usize] = p;
-                }
+                field[(pos_y8 * w8 + pos_x8) as usize] = TplMv {
+                    mv: [mv[0] as i16, mv[1] as i16],
+                    ref_offset: ref_offset as i16,
+                };
             }
         }
     }
@@ -1989,7 +2030,7 @@ fn build_frame_of(
     if f.hdr.use_ref_frame_mvs {
         motion_field_estimation(&mut f);
     } else {
-        f.motion_field = Arc::new(vec![Vec::new(); 8]);
+        f.motion_field = Arc::new(Vec::new());
     }
     f
 }

@@ -265,16 +265,13 @@ impl TileDecoder<'_, '_> {
         if delta_row == 0 && delta_col == 0 {
             self.b.zero_mv_context = 1;
         }
-        let invalid = -1 << 15;
         if is_compound {
-            let mut c0 = self.f.motion_field[self.b.ref_frame[0] as usize][y8 * w8 + x8];
-            if c0[0] == invalid {
+            let Some(mut c0) = self.f.motion_field_mv(self.b.ref_frame[0], y8 * w8 + x8) else {
                 return;
-            }
-            let mut c1 = self.f.motion_field[self.b.ref_frame[1] as usize][y8 * w8 + x8];
-            if c1[0] == invalid {
+            };
+            let Some(mut c1) = self.f.motion_field_mv(self.b.ref_frame[1], y8 * w8 + x8) else {
                 return;
-            }
+            };
             self.lower_mv_precision(&mut c0);
             self.lower_mv_precision(&mut c1);
             if delta_row == 0 && delta_col == 0 {
@@ -302,10 +299,9 @@ impl TileDecoder<'_, '_> {
                 self.b.num_mv_found += 1;
             }
         } else {
-            let mut cand = self.f.motion_field[self.b.ref_frame[0] as usize][y8 * w8 + x8];
-            if cand[0] == invalid {
+            let Some(mut cand) = self.f.motion_field_mv(self.b.ref_frame[0], y8 * w8 + x8) else {
                 return;
-            }
+            };
             self.lower_mv_precision(&mut cand);
             if delta_row == 0 && delta_col == 0 {
                 self.b.zero_mv_context = usize::from(
