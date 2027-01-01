@@ -245,6 +245,211 @@ unsafe fn filter_plane_neon(
     }
 }
 
+/// The direction process (7.15.2) of the 8x8 block at `src` (`stride`
+/// samples a row, `sh` = `BitDepth - 8`): `(yDir, var)`.
+pub(crate) fn direction(src: &[u16], stride: usize, sh: u32) -> (usize, i32) {
+    #[cfg(target_arch = "aarch64")]
+    // SAFETY: NEON is part of the aarch64 baseline.
+    unsafe {
+        direction_neon(src, stride, sh)
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    direction_scalar(src, stride, sh)
+}
+
+/// The reference version of [`direction`].
+#[cfg(any(test, not(target_arch = "aarch64")))]
+fn direction_scalar(src: &[u16], stride: usize, sh: u32) -> (usize, i32) {
+    use crate::tables::DIV_TABLE;
+    let mut cost = [0i32; 8];
+    let mut partial = [[0i32; 15]; 8];
+    for i in 0..8 {
+        let row = &src[i * stride..][..8];
+        for j in 0..8 {
+            let x = (i32::from(row[j]) >> sh) - 128;
+            partial[0][i + j] += x;
+            partial[1][i + j / 2] += x;
+            partial[2][i] += x;
+            partial[3][3 + i - j / 2] += x;
+            partial[4][7 + i - j] += x;
+            partial[5][3 - i / 2 + j] += x;
+            partial[6][j] += x;
+            partial[7][i / 2 + j] += x;
+        }
+    }
+    for i in 0..8 {
+        cost[2] += partial[2][i] * partial[2][i];
+        cost[6] += partial[6][i] * partial[6][i];
+    }
+    cost[2] *= DIV_TABLE[8];
+    cost[6] *= DIV_TABLE[8];
+    for i in 0..7 {
+        cost[0] += (partial[0][i] * partial[0][i] + partial[0][14 - i] * partial[0][14 - i])
+            * DIV_TABLE[i + 1];
+        cost[4] += (partial[4][i] * partial[4][i] + partial[4][14 - i] * partial[4][14 - i])
+            * DIV_TABLE[i + 1];
+    }
+    cost[0] += partial[0][7] * partial[0][7] * DIV_TABLE[8];
+    cost[4] += partial[4][7] * partial[4][7] * DIV_TABLE[8];
+    let mut i = 1;
+    while i < 8 {
+        for j in 0..5 {
+            cost[i] += partial[i][3 + j] * partial[i][3 + j];
+        }
+        cost[i] *= DIV_TABLE[8];
+        for j in 0..3 {
+            cost[i] += (partial[i][j] * partial[i][j] + partial[i][10 - j] * partial[i][10 - j])
+                * DIV_TABLE[2 * j + 2];
+        }
+        i += 2;
+    }
+    let mut best_cost = 0;
+    let mut y_dir = 0;
+    for (i, &cst) in cost.iter().enumerate() {
+        if cst > best_cost {
+            best_cost = cst;
+            y_dir = i;
+        }
+    }
+    let var = (best_cost - cost[(y_dir + 4) & 7]) >> 10;
+    (y_dir, var)
+}
+
+/// [`direction`] with NEON.
+///
+/// `partial[d][k]` of the specification is, for each direction, the rows of
+/// the block (or its columns summed in pairs, or its rows in pairs) added up
+/// with each one shifted along `k` by one more: whole vectors added to a
+/// double vector at an offset. Sums stay within 8 * 128, their squares within
+/// 2^20, and a cost within 2^31, as in the scalar process.
+#[cfg(target_arch = "aarch64")]
+#[target_feature(enable = "neon")]
+unsafe fn direction_neon(src: &[u16], stride: usize, sh: u32) -> (usize, i32) {
+    use std::arch::aarch64::{
+        int16x8_t, vaddq_s16, vaddq_s32, vcombine_s16, vdup_n_s16, vdupq_n_s16, vextq_s16,
+        vget_high_s16, vget_low_s16, vld1q_s32, vld1q_u16, vmlaq_s32, vmull_high_s16, vmull_s16,
+        vmulq_s32, vpadd_s16, vpaddq_s16, vpaddq_s32, vreinterpretq_s16_u16, vrev64_s16,
+        vrev64q_s16, vshlq_u16, vst1q_s32, vsubq_s16,
+    };
+    // `Div_Table` as each sum's square is weighted: the directions with one
+    // line of pixels a sum, the diagonals, and those in between.
+    const EVEN: [i32; 8] = [105; 8];
+    const DIAG: [[i32; 8]; 2] = [
+        [840, 420, 280, 210, 168, 140, 120, 105],
+        [120, 140, 168, 210, 280, 420, 840, 0],
+    ];
+    const ODD: [[i32; 8]; 2] = [
+        [420, 210, 140, 105, 105, 105, 105, 105],
+        [140, 210, 420, 0, 0, 0, 0, 0],
+    ];
+    assert!(src.len() >= 7 * stride + 8);
+    let z = vdupq_n_s16(0);
+    let down = vdupq_n_s16(-(sh as i16));
+    let mid = vdupq_n_s16(128);
+    let mut x = [z; 8];
+    for (i, v) in x.iter_mut().enumerate() {
+        // SAFETY: row i < 8, eight samples, inside by the assertion.
+        let s = unsafe { vld1q_u16(src.as_ptr().add(i * stride)) };
+        *v = vsubq_s16(vreinterpretq_s16_u16(vshlq_u16(s, down)), mid);
+    }
+    let rev = |v: int16x8_t| {
+        let r = vrev64q_s16(v);
+        vextq_s16::<4>(r, r)
+    };
+    // `acc[k + N] += v[k]`.
+    macro_rules! at {
+        ($acc:ident, $v:expr, 0) => {
+            $acc.0 = vaddq_s16($acc.0, $v);
+        };
+        ($acc:ident, $v:expr, $n:literal, $m:literal) => {
+            let v = $v;
+            $acc.0 = vaddq_s16($acc.0, vextq_s16::<$m>(z, v));
+            $acc.1 = vaddq_s16($acc.1, vextq_s16::<$m>(v, z));
+        };
+    }
+    macro_rules! diagonal {
+        ($r:expr) => {{
+            let r = $r;
+            let mut a = (z, z);
+            at!(a, r(0), 0);
+            at!(a, r(1), 1, 7);
+            at!(a, r(2), 2, 6);
+            at!(a, r(3), 3, 5);
+            at!(a, r(4), 4, 4);
+            at!(a, r(5), 5, 3);
+            at!(a, r(6), 6, 2);
+            at!(a, r(7), 7, 1);
+            a
+        }};
+    }
+    // Sums of pairs of columns, in the low half.
+    let pairs = |i: usize| vcombine_s16(vget_low_s16(vpaddq_s16(x[i], x[i])), vdup_n_s16(0));
+    let pairs_back = |i: usize| {
+        let p = vpadd_s16(vget_low_s16(x[i]), vget_high_s16(x[i]));
+        vcombine_s16(vrev64_s16(p), vdup_n_s16(0))
+    };
+    let p0 = diagonal!(|i: usize| x[i]);
+    // 7 + i - j: along the rows reversed.
+    let p4 = diagonal!(|i: usize| rev(x[i]));
+    let p1 = diagonal!(pairs);
+    // 3 + i - j / 2.
+    let p3 = diagonal!(pairs_back);
+    let rows = [
+        vaddq_s16(x[0], x[1]),
+        vaddq_s16(x[2], x[3]),
+        vaddq_s16(x[4], x[5]),
+        vaddq_s16(x[6], x[7]),
+    ];
+    let mut p7 = (z, z);
+    at!(p7, rows[0], 0);
+    at!(p7, rows[1], 1, 7);
+    at!(p7, rows[2], 2, 6);
+    at!(p7, rows[3], 3, 5);
+    // 3 - i / 2 + j.
+    let mut p5 = (z, z);
+    at!(p5, rows[3], 0);
+    at!(p5, rows[2], 1, 7);
+    at!(p5, rows[1], 2, 6);
+    at!(p5, rows[0], 3, 5);
+    let p6 = vaddq_s16(vaddq_s16(rows[0], rows[1]), vaddq_s16(rows[2], rows[3]));
+    let p2 = vpaddq_s16(
+        vpaddq_s16(vpaddq_s16(x[0], x[1]), vpaddq_s16(x[2], x[3])),
+        vpaddq_s16(vpaddq_s16(x[4], x[5]), vpaddq_s16(x[6], x[7])),
+    );
+    // The sum of `w[k] * v[k]^2`.
+    let squares = |v: int16x8_t, w: &[i32; 8]| {
+        // SAFETY: eight weights.
+        let (w0, w1) = unsafe { (vld1q_s32(w.as_ptr()), vld1q_s32(w.as_ptr().add(4))) };
+        let lo = vmull_s16(vget_low_s16(v), vget_low_s16(v));
+        let hi = vmull_high_s16(v, v);
+        vmlaq_s32(vmulq_s32(lo, w0), hi, w1)
+    };
+    let two = |p: (int16x8_t, int16x8_t), w: &[[i32; 8]; 2]| {
+        vaddq_s32(squares(p.0, &w[0]), squares(p.1, &w[1]))
+    };
+    let c0123 = vpaddq_s32(
+        vpaddq_s32(two(p0, &DIAG), two(p1, &ODD)),
+        vpaddq_s32(squares(p2, &EVEN), two(p3, &ODD)),
+    );
+    let c4567 = vpaddq_s32(
+        vpaddq_s32(two(p4, &DIAG), two(p5, &ODD)),
+        vpaddq_s32(squares(p6, &EVEN), two(p7, &ODD)),
+    );
+    let mut cost = [0i32; 8];
+    // SAFETY: four values each.
+    unsafe {
+        vst1q_s32(cost.as_mut_ptr(), c0123);
+        vst1q_s32(cost.as_mut_ptr().add(4), c4567);
+    }
+    let (mut best, mut dir) = (0, 0);
+    for (i, &c) in cost.iter().enumerate() {
+        if c > best {
+            (best, dir) = (c, i);
+        }
+    }
+    (dir, (best - cost[(dir + 4) & 7]) >> 10)
+}
+
 /// The reference version of [`filter_plane`].
 pub(crate) fn filter_plane_scalar(
     src: &[u16],
@@ -613,6 +818,52 @@ fn filter_simd128(win: &[i32; WS * WS], w: usize, h: usize, t: &Taps, res: &mut 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The direction search agrees with the scalar one on random blocks at
+    /// 8, 10 and 12 bits: noise, slopes and edges in every direction, flat
+    /// blocks and the two extremes, whose sums are the largest.
+    #[test]
+    fn direction_matches_scalar() {
+        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+        let mut rnd = |n: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed % n
+        };
+        let mut found = [0u32; 8];
+        for case in 0..60_000 {
+            let bd = [8, 10, 12][case % 3];
+            let max = (1i32 << bd) - 1;
+            let stride = 8 + rnd(9) as usize;
+            let mut src = vec![max as u16; 7 * stride + 8];
+            let (dx, dy) = (rnd(9) as i32 - 4, rnd(9) as i32 - 4);
+            let (lo, hi) = (rnd(1 << bd) as i32, rnd(1 << bd) as i32);
+            let (kind, at, noise) = (rnd(6), rnd(33) as i32 - 16, 1 + rnd(1 << (bd - 4)));
+            for i in 0..8 {
+                for j in 0..8 {
+                    let along = dx * j + dy * i;
+                    let v = match kind {
+                        0 => rnd(1 << bd) as i32,
+                        1 => lo,
+                        2 => [0, max][rnd(2) as usize],
+                        3 => [0, max][usize::from(along > at)],
+                        4 => lo + along * (1 << (bd - 7)) + rnd(noise) as i32,
+                        _ => [lo, hi][usize::from(along > at)] + rnd(noise) as i32,
+                    };
+                    src[i as usize * stride + j as usize] = v.clamp(0, max) as u16;
+                }
+            }
+            let want = direction_scalar(&src, stride, bd - 8);
+            assert_eq!(
+                direction(&src, stride, bd - 8),
+                want,
+                "case {case}: {src:?}"
+            );
+            found[want.0] += 1;
+        }
+        assert!(found.iter().all(|&n| n > 1000), "{found:?}");
+    }
 
     /// Every version agrees with the scalar one on random windows (with
     /// unavailable samples), strengths and directions, at 8 and 10 bits.
