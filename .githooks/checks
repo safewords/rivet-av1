@@ -1,0 +1,7 @@
+# What .githooks/pre-commit runs, a command a line, in order.
+# Keep it in step with what .github/workflows/ci.yml lints and tests.
+cargo fmt --all --check
+cargo clippy --all-targets --all-features -- -D warnings
+cargo clippy --all-targets --no-default-features -- -D warnings
+cargo test --release
+cargo test --release --features gpu
