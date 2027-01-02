@@ -1751,6 +1751,20 @@ cargo test --release
 The kernel tests compare each NEON kernel with its scalar version on random
 input, so the one run covers both.
 
+## Committing
+
+Formatting, clippy (with its pedantic lints) and the tests are checked before
+a commit, so that what is pushed has passed them. Turn the hook on once in
+each clone:
+
+```sh
+git config core.hooksPath .githooks
+```
+
+It runs the commands in [`.githooks/checks`](.githooks/checks) when a commit
+stages something they could judge, and refuses the commit at the first that
+fails.
+
 ## Provenance and licensing
 
 Written from the specification's text; **no AV1 implementation's source was
