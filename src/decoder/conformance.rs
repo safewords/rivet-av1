@@ -83,6 +83,12 @@ fn header_ids(seq: &SequenceHeader, h: &FrameHeader) -> Option<Violation> {
                 "current_frame_id {cur} is equal to PrevFrameID (6.8.2, current_frame_id)"
             )));
         }
+        // (A longer id than these have, left by another sequence header.)
+        if prev >= 1 << len {
+            return Some(Violation::of_form(format!(
+                "PrevFrameID {prev} has more bits than idLen, {len} (6.8.2, current_frame_id)"
+            )));
+        }
         let diff = if cur > prev {
             cur - prev
         } else {
@@ -618,6 +624,15 @@ mod tests {
         // Wrapping: from 250 to 3 is 9 frames on.
         let wrapped = header(64, 64, 3, Some(250));
         assert!(frame_ids(&s, &wrapped, &refs(2)).is_empty());
+        // A previous id of more bits than these have (idLen 8), which only
+        // a damaged sequence header leaves.
+        for (cur, prev) in [(3, 300), (0, 256), (255, 0xffff)] {
+            let v = frame_ids(&s, &header(64, 64, cur, Some(prev)), &refs(2));
+            assert!(
+                rule(v).contains("more bits than idLen"),
+                "{cur} after {prev}"
+            );
+        }
         // A shown key frame is not held to them.
         let mut key = header(64, 64, 10, Some(10));
         key.frame_type = KEY_FRAME;

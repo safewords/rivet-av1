@@ -25,6 +25,7 @@
 
 use std::collections::VecDeque;
 use std::ops::Range;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 
 use crate::consts::{MI_SIZE, PRIMARY_REF_NONE, REFS_PER_FRAME, RESTORE_NONE};
@@ -507,6 +508,9 @@ struct Pipe {
 /// the frames it needs are parsed.
 pub(crate) type Work = Box<dyn FnOnce() -> crate::Result<()> + Send>;
 
+/// What a thread panicked with.
+pub(crate) type Panic = Box<dyn std::any::Any + Send>;
+
 /// A frame in flight.
 pub(crate) struct Job {
     id: u64,
@@ -638,7 +642,7 @@ struct Entry {
     references: bool,
     /// Tasks being carried out.
     running: usize,
-    /// The frame is abandoned: its parsing failed, a thread panicked, or
+    /// The frame is abandoned: its parsing failed, a task panicked, or
     /// the decoder gave it up. Nothing more of it is started.
     abort: bool,
     /// Whether the tile's padding checked out.
@@ -734,6 +738,9 @@ struct Global {
     /// since are too, until the decoder has seen to it
     /// (`Engine::abandon_from`).
     failed: Option<u64>,
+    /// A frame that failed because a task of it panicked, and what with,
+    /// until the decoder has seen to it: the oldest, if several did.
+    panicked: Option<(u64, Panic)>,
 }
 
 impl Global {
@@ -794,12 +801,15 @@ struct Inner {
     park: Vec<Condvar>,
     /// Where a row waits for the row above.
     wave: Condvar,
+    /// A panic planted by a test.
+    #[cfg(test)]
+    planted: Mutex<Option<Planted>>,
 }
 
 impl Inner {
     fn lock(&self) -> MutexGuard<'_, Global> {
-        // A thread that panicked marks its frame abandoned on its way out
-        // (`Bail`); the state it leaves is still what the others need.
+        // Tasks run without the lock, and nothing panics with it held; a
+        // poisoned lock's state is as good as any.
         self.global.lock().unwrap_or_else(|e| e.into_inner())
     }
 
@@ -846,6 +856,15 @@ impl Inner {
         self.wake_all(g);
     }
 
+    /// A task of frame `id` panicked with `panic`: kept for the decoder,
+    /// which raises it again ([`Engine::panic_of`]).
+    fn panicked(&self, id: u64, panic: Panic) {
+        let mut g = self.lock();
+        if g.panicked.as_ref().is_none_or(|p| id < p.0) {
+            g.panicked = Some((id, panic));
+        }
+    }
+
     /// Wakes every waiting thread: something they may be waiting for other
     /// than a task has happened (a frame settled, or the engine ends).
     fn wake_all(&self, g: &mut Global) {
@@ -854,6 +873,45 @@ impl Inner {
             self.park[w].notify_one();
         }
         self.wave.notify_all();
+    }
+}
+
+/// Where a test has a task panic.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Stage {
+    Parse,
+    Reconstruct,
+    Deblock,
+    Cdef,
+    Restore,
+    /// The complete frame is put together.
+    Finish,
+}
+
+/// The panic a test has planted: in `stage` of row `row` of every frame
+/// with this order hint, `left` more times.
+#[cfg(test)]
+struct Planted {
+    stage: Stage,
+    row: usize,
+    order_hint: u32,
+    left: usize,
+}
+
+#[cfg(test)]
+impl Inner {
+    /// Panics if that is planted here.
+    fn trip(&self, job: &Job, stage: Stage, row: usize) {
+        let mut planted = self.planted.lock().unwrap_or_else(|e| e.into_inner());
+        let hit = planted.as_mut().filter(|p| {
+            (p.stage, p.row, p.order_hint) == (stage, row, job.out.order_hint) && p.left > 0
+        });
+        if let Some(p) = hit {
+            p.left -= 1;
+            drop(planted);
+            panic!("planted in {stage:?}");
+        }
     }
 }
 
@@ -872,6 +930,8 @@ impl Default for Engine {
                 }),
                 park: (0..MAX_WORKERS).map(|_| Condvar::new()).collect(),
                 wave: Condvar::new(),
+                #[cfg(test)]
+                planted: Mutex::new(None),
             }),
         }
     }
@@ -983,7 +1043,11 @@ impl Engine {
             g.failed = None;
         }
         drop(g);
-        self.outcome(id).expect("a settled frame's outcome")
+        let outcome = self.outcome(id).expect("a settled frame's outcome");
+        if let Some(panic) = self.panic_of(&[id]) {
+            std::panic::resume_unwind(panic);
+        }
+        outcome
     }
 
     /// Whether frame `id` is settled, and then how: whether its tile's
@@ -1007,6 +1071,13 @@ impl Engine {
     pub(crate) fn settled(&self, id: u64) -> Option<Option<bool>> {
         let g = self.inner.lock();
         g.settled.iter().find(|s| s.0 == id).map(|s| s.1)
+    }
+
+    /// What a task of one of the frames `ids` panicked with, if one did and
+    /// it is why they failed. Asked once: it is the caller's to raise again.
+    pub(crate) fn panic_of(&self, ids: &[u64]) -> Option<Panic> {
+        let mut g = self.inner.lock();
+        g.panicked.take_if(|p| ids.contains(&p.0)).map(|p| p.1)
     }
 
     /// Takes tasks, as the calling thread, until frame `id` is settled.
@@ -1066,27 +1137,7 @@ impl Engine {
         if g.failed.is_some_and(|f| f >= id) {
             g.failed = None;
         }
-    }
-}
-
-/// Marks a frame abandoned if the thread working on it unwinds, so that no
-/// other thread waits for what this one was doing.
-struct Bail<'a> {
-    inner: &'a Inner,
-    id: u64,
-}
-
-impl Drop for Bail<'_> {
-    fn drop(&mut self) {
-        if std::thread::panicking() {
-            let mut g = self.inner.lock();
-            if let Some(e) = g.jobs.iter_mut().find(|e| e.id == self.id) {
-                e.abort = true;
-                e.running -= 1;
-            }
-            self.inner.settle(&mut g, self.id);
-            self.inner.wake_all(&mut g);
-        }
+        g.panicked.take_if(|p| p.0 >= id);
     }
 }
 
@@ -1184,45 +1235,20 @@ impl Inner {
                 }
             };
             drop(g);
-            let bail = Bail {
-                inner: self,
-                id: job.id,
-            };
-            let outcome = match task {
-                Task::Parse if job.is_work => {
-                    let work = job.work.lock().unwrap_or_else(|e| e.into_inner()).take();
-                    work.expect("a job's work runs once")()
-                }
-                Task::Parse => self.parse(&job),
-                Task::Reconstruct(r) => {
-                    let i = local.frame(&job);
-                    self.reconstruct(&job, &mut local, i, r);
-                    Ok(())
-                }
-                Task::Deblock(r) => {
-                    let i = local.frame(&job);
-                    deblock(&job, &mut local.frames[i].1, r);
-                    Ok(())
-                }
-                Task::Cdef(r) => {
-                    let i = local.frame(&job);
-                    let (_, f, scratch) = &mut local.frames[i];
-                    self.cdef(&job, f, scratch, r);
-                    Ok(())
-                }
-                Task::Restore(s) => {
-                    let i = local.frame(&job);
-                    let (_, f, scratch) = &mut local.frames[i];
-                    self.restore(&job, f, scratch, s);
-                    Ok(())
-                }
-            };
-            std::mem::forget(bail);
+            // A panic is the frame's failure, whichever thread it happens
+            // on: this one goes on, the others do not wait for what it was
+            // doing, and the decoder raises the panic again.
+            let caught = catch_unwind(AssertUnwindSafe(|| self.carry_out(&job, &mut local, task)));
+            let outcome = caught.unwrap_or_else(|panic| {
+                local = Local::default();
+                self.panicked(job.id, panic);
+                Err(crate::Error::bitstream("a task panicked"))
+            });
             // The task gave its rows back; from here they are whoever's
             // comes next.
             g = self.lock();
             let e = g.entry(job.id);
-            let failed = outcome.is_err();
+            let mut failed = outcome.is_err();
             if !failed && let Some(rows) = &mut e.rows {
                 rows.finish(task);
             }
@@ -1238,19 +1264,66 @@ impl Inner {
                 e.finishing = true;
                 let rows = e.rows.take().expect("a complete frame's rows");
                 drop(g);
-                finish(&job, rows);
+                let caught = catch_unwind(AssertUnwindSafe(|| {
+                    #[cfg(test)]
+                    self.trip(&job, Stage::Finish, 0);
+                    finish(&job, rows);
+                }));
+                if let Err(panic) = caught {
+                    self.panicked(job.id, panic);
+                    failed = true;
+                }
                 g = self.lock();
-                g.entry(job.id).done = true;
+                g.entry(job.id).done = !failed;
             }
             g.entry(job.id).running -= 1;
             if failed {
-                // The tile does not parse. The decoder decodes the frame
-                // again as one thread does, which reports it.
+                // The tile does not parse (or a task panicked). The decoder
+                // decodes the frame again as one thread does, which reports
+                // it.
                 self.fail(&mut g, job.id);
             }
             self.settle(&mut g, job.id);
             self.wake_for_tasks(&mut g);
         }
+    }
+
+    /// One task of a frame, as the thread whose state `local` is.
+    fn carry_out(&self, job: &Arc<Job>, local: &mut Local, task: Task) -> crate::Result<()> {
+        #[cfg(test)]
+        match task {
+            Task::Parse => {}
+            Task::Reconstruct(r) => self.trip(job, Stage::Reconstruct, r),
+            Task::Deblock(r) => self.trip(job, Stage::Deblock, r),
+            Task::Cdef(r) => self.trip(job, Stage::Cdef, r),
+            Task::Restore(s) => self.trip(job, Stage::Restore, s),
+        }
+        match task {
+            Task::Parse if job.is_work => {
+                let work = job.work.lock().unwrap_or_else(|e| e.into_inner()).take();
+                return work.expect("a job's work runs once")();
+            }
+            Task::Parse => return self.parse(job),
+            Task::Reconstruct(r) => {
+                let i = local.frame(job);
+                self.reconstruct(job, local, i, r);
+            }
+            Task::Deblock(r) => {
+                let i = local.frame(job);
+                deblock(job, &mut local.frames[i].1, r);
+            }
+            Task::Cdef(r) => {
+                let i = local.frame(job);
+                let (_, f, scratch) = &mut local.frames[i];
+                self.cdef(job, f, scratch, r);
+            }
+            Task::Restore(s) => {
+                let i = local.frame(job);
+                let (_, f, scratch) = &mut local.frames[i];
+                self.restore(job, f, scratch, s);
+            }
+        }
+        Ok(())
     }
 
     /// The parsing task: sets the frame up, parses the tile's superblock
@@ -1323,6 +1396,8 @@ impl Inner {
         td.pass = Pass::Parse;
         td.begin_tile();
         for r in 0..g.rows {
+            #[cfg(test)]
+            self.trip(job, Stage::Parse, r);
             td.parse_sb_row(r * g.sb4)?;
             // The row's mode info is final: readable by all from here on,
             // written by nobody.
@@ -1699,6 +1774,147 @@ impl FrameCtx {
             #[cfg(feature = "gpu")]
             lowered: Vec::new(),
             pool: self.pool.clone(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Planted, Stage};
+    use crate::decoder::Decoder;
+    use std::time::Duration;
+
+    /// What a unit gave.
+    #[derive(PartialEq)]
+    enum Outcome {
+        /// Its frames' samples.
+        Frames(Vec<Vec<u8>>),
+        Error,
+        Panic(String),
+    }
+
+    /// The frame that panics: the ones after it refer to it.
+    const FRAME: u32 = 1;
+
+    /// A short stream, in which that frame goes through every stage; and one
+    /// with more frames after it than may be in flight, in which it is not
+    /// restored.
+    const SHORT: &str = "av1-1-b8-05-mv.ivf";
+    const LONG: &str = "av1-1-b8-23-film_grain-50.ivf";
+
+    fn units(stream: &str) -> Vec<Vec<u8>> {
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/");
+        let data = std::fs::read(format!("{dir}{stream}")).unwrap();
+        crate::ivf::IvfReader::new(&data)
+            .unwrap()
+            .map(|f| f.unwrap().data.to_vec())
+            .collect()
+    }
+
+    fn outcome(f: impl FnOnce() -> crate::Result<Vec<crate::Frame>>) -> Outcome {
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) {
+            Ok(Ok(frames)) => Outcome::Frames(frames.into_iter().map(|f| f.data).collect()),
+            Ok(Err(_)) => Outcome::Error,
+            Err(p) => Outcome::Panic(p.downcast_ref::<String>().cloned().unwrap_or_default()),
+        }
+    }
+
+    /// Decodes the units with a panic planted `times` times, `flight`
+    /// frames in flight (with 1, by `decode_all`): every unit's outcome,
+    /// and how often the panic was met. Fails if that takes a minute: a
+    /// decoder that waits forever.
+    fn decode(
+        stream: &'static str,
+        threads: usize,
+        flight: usize,
+        plant: Option<(Stage, usize, usize)>,
+    ) -> (Vec<Outcome>, usize) {
+        let (done, outcomes) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut d = Decoder::new();
+            d.set_threads(threads);
+            d.set_frames_in_flight(flight);
+            *d.engine.inner.planted.lock().unwrap() = plant.map(|(stage, row, times)| Planted {
+                stage,
+                row,
+                order_hint: FRAME,
+                left: times,
+            });
+            let mut out = Vec::new();
+            for u in units(stream) {
+                if flight == 1 {
+                    out.push(outcome(|| d.decode_all(&u)));
+                } else {
+                    d.queue(&u);
+                }
+            }
+            while d.queued() > 0 {
+                out.push(outcome(|| d.wait().expect("a unit that is queued")));
+            }
+            let left = d.engine.inner.planted.lock().unwrap().take();
+            let met = plant.map_or(0, |p| p.2 - left.unwrap().left);
+            drop(d);
+            let _ = done.send((out, met));
+        });
+        outcomes
+            .recv_timeout(Duration::from_secs(60))
+            .unwrap_or_else(|e| {
+                panic!("{stream}: {plant:?}, {threads} threads, {flight} in flight: {e}")
+            })
+    }
+
+    /// A panic in any task of a frame ends that frame's unit, with that
+    /// panic, in the caller; nobody waits for what will never come, and the
+    /// decoder decodes the units after it.
+    #[test]
+    fn a_panic_in_a_task_reaches_the_caller() {
+        for stream in [SHORT, LONG] {
+            let (clean, _) = decode(stream, 4, 4, None);
+            assert!(
+                clean.len() > FRAME as usize + 2
+                    && clean.iter().all(|o| matches!(o, Outcome::Frames(_)))
+            );
+            for (stage, row) in [
+                (Stage::Parse, 0),
+                (Stage::Parse, 2),
+                (Stage::Reconstruct, 0),
+                (Stage::Reconstruct, 2),
+                (Stage::Deblock, 1),
+                (Stage::Cdef, 1),
+                (Stage::Restore, 1),
+                (Stage::Finish, 0),
+            ] {
+                if stage == Stage::Restore && stream == LONG {
+                    continue;
+                }
+                for (threads, flight) in [(4, 1), (2, 2), (4, 4), (8, 8)] {
+                    for times in [1, usize::MAX] {
+                        let what = format!(
+                            "{stream}: {stage:?} {row}, {times} times, {threads} threads, {flight} in flight"
+                        );
+                        let (got, met) = decode(stream, threads, flight, Some((stage, row, times)));
+                        assert!(met > 0, "{what}: not met");
+                        assert_eq!(got.len(), clean.len(), "{what}");
+                        let first = got
+                            .iter()
+                            .position(|o| !matches!(o, Outcome::Frames(_)))
+                            .expect(&what);
+                        assert!(
+                            got[first] == Outcome::Panic(format!("planted in {stage:?}")),
+                            "{what}"
+                        );
+                        assert!(got[..first] == clean[..first], "{what}: a unit before it");
+                        // Met once, and in flight, where the unit is decoded
+                        // again: the units after it are what they were.
+                        if times == 1 && flight > 1 {
+                            assert!(
+                                got[first + 1..] == clean[first + 1..],
+                                "{what}: one after it"
+                            );
+                        }
+                    }
+                }
+            }
         }
     }
 }

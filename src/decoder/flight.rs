@@ -17,6 +17,7 @@
 //! that decoder's, whatever went on in flight.
 
 use std::collections::VecDeque;
+use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::sync::Arc;
 
 use crate::frame::{Frame, HdrMetadata};
@@ -26,6 +27,7 @@ use crate::{Decoder, Result};
 
 use super::conformance::Rates;
 use super::lst::TileListLayout;
+use super::pipeline::Panic;
 use super::recovery::Recovery;
 use super::state::RefData;
 
@@ -78,6 +80,9 @@ enum State {
     Flown { before: Box<Before>, flight: Flight },
     /// Decoded: its result.
     Done(Result<Vec<Frame>>),
+    /// Decoding it panicked: what with, raised again when its result is
+    /// asked for. (In a `Mutex` for its `Sync`.)
+    Panicked(std::sync::Mutex<Panic>),
     /// Decoded, its samples in the device's memory (or on their way
     /// there): its error, and what it shows.
     #[cfg(feature = "gpu")]
@@ -178,7 +183,8 @@ impl Decoder {
     ///
     /// An error is that unit's: the units queued after it are decoded as
     /// if it had been decoded on its own (as after an error of
-    /// [`Decoder::decode_all`]).
+    /// [`Decoder::decode_all`]). So is a panic, on whichever thread it
+    /// happened: it is raised again here, or in [`Decoder::wait`].
     pub fn poll(&mut self) -> Option<Result<Vec<Frame>>> {
         let _entered = self.pool.enter();
         self.take_oldest(false)
@@ -320,18 +326,24 @@ impl Decoder {
     /// it, once everything before it is decoded: its result is then final.
     /// If a unit before it turns out to have failed, that one is seen to
     /// instead (which sends this one back to the queue).
+    ///
+    /// A panic is the unit's result too, like any other: of decoding it
+    /// here, or of one of its frames in flight (which decoding it here need
+    /// not meet again, and which is not to be lost for that).
     fn decode_in_place(&mut self, i: usize) {
         for v in 0..i {
             if self.landed(v, true) == Some(false) {
                 return self.decode_failed(v);
             }
         }
+        let mut panicked = None;
         // Whatever the unit itself put in flight is given up, and the
         // decoder is as it was before the unit.
         if let State::Flown { before, flight } =
             std::mem::replace(&mut self.units.queue[i].state, State::Queued)
         {
             if let Some(&first) = flight.jobs.first() {
+                panicked = self.engine.panic_of(&flight.jobs);
                 self.engine.abandon_from(first);
             }
             self.go_back(*before);
@@ -345,19 +357,25 @@ impl Decoder {
         #[cfg(feature = "gpu")]
         if self.gpu.is_some() {
             self.deferred = Some(Vec::new());
-            let result = self.decode_obus(&data);
+            let result = catch_unwind(AssertUnwindSafe(|| self.decode_obus(&data)));
             let shown = self.deferred.take().unwrap_or_default();
             self.units.queue[i].data = data;
-            self.units.queue[i].state = State::OnDevice(result, shown);
+            self.units.queue[i].state = match result {
+                Ok(result) => State::OnDevice(result, shown),
+                Err(panic) => State::Panicked(panic.into()),
+            };
             self.units.looked_at = i + 1;
             return;
         }
         let layout = self.anchors.layout.take();
-        let result = self.decode_unit(&data);
+        let result = catch_unwind(AssertUnwindSafe(|| self.decode_unit(&data)));
         self.units.queue[i].layout = self.anchors.layout;
         self.anchors.layout = layout;
         self.units.queue[i].data = data;
-        self.units.queue[i].state = State::Done(result);
+        self.units.queue[i].state = match (result, panicked) {
+            (Err(panic), _) | (Ok(_), Some(panic)) => State::Panicked(panic.into()),
+            (Ok(result), None) => State::Done(result),
+        };
         self.units.looked_at = i + 1;
     }
 
@@ -454,6 +472,9 @@ impl Decoder {
                 Err(e) if !self.conceal || shown.is_empty() || super::device_failed(&e) => Err(e),
                 _ => self.take_shown(shown),
             },
+            State::Panicked(panic) => {
+                resume_unwind(panic.into_inner().unwrap_or_else(|e| e.into_inner()))
+            }
             State::Queued => unreachable!("a unit that was looked at"),
         })
     }
